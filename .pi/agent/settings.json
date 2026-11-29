@@ -27,7 +27,8 @@
     "git:github.com/bry-guy/pi-projects",
     "git:github.com/bry-guy/pi-mounts",
     "git:github.com/bry-guy/pi-secret-broker",
-    "npm:pi-antigravity"
+    "git:github.com/bry-guy/pi-redaction",
+    "git:github.com/bry-guy/pi-antigravity-bridge"
   ],
   "editorPaddingX": 2,
   "hideThinkingBlock": true,
@@ -38,28 +39,28 @@
     "reserveTokens": 68000,
     "keepRecentTokens": 16384
   },
-  "defaultProvider": "anthropic",
-  "defaultModel": "claude-opus-5-5",
-  "defaultThinkingLevel": "medium",
   "enabledModels": [
     "anthropic/claude-opus-5-5",
     "anthropic/claude-fable-5-2",
     "openai-codex/gpt-6.2-sol",
     "openai-codex/gpt-6.2-astra",
-    "antigravity/gemini-4-hydrogen",
-    "antigravity/gemini-4-neon",
-    "anthropic/claude-haiku-5-5"
+    "anthropic/claude-haiku-5-5",
+    "antigravity/gemini-4-hydrogen"
   ],
   "steeringMode": "all",
   "followUpMode": "all",
   "httpIdleTimeoutMs": 60000,
-  "showCacheMissNotices": false,
   "tuiMode": "fullscreen",
   "observational-memory": {
     "model": {
       "provider": "anthropic",
       "id": "claude-haiku-5-5",
       "thinking": "low"
+    },
+    "fallbackModel": {
+      "provider": "antigravity",
+      "id": "gemini-3-8-flash",
+      "thinking": "off"
     },
     "showWorkerNotifications": false,
     "observeThinking": true,
@@ -81,14 +82,23 @@
   },
   "extensionChangelogVersions": {
     "{\"source\":\"git:github.com/nicobailon/pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
-    "{\"source\":\"git:github.com/nicobailon/pi-web-access\",\"scope\":\"user\"}": "0.47.0",
+    "{\"source\":\"git:github.com/nicobailon/pi-web-access\",\"scope\":\"user\"}": "0.48.0",
     "{\"source\":\"npm:@narumitw/pi-lsp\",\"scope\":\"user\"}": "0.49.12",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.4.11",
-    "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.4.4",
-    "{\"source\":\"npm:@gotgenes/pi-subagents\",\"scope\":\"user\"}": "25.0.5",
-    "{\"source\":\"git:github.com/bry-guy/pi-secret-broker\",\"scope\":\"user\"}": "0.3.0"
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.3",
+    "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.7.0",
+    "{\"source\":\"npm:@gotgenes/pi-subagents\",\"scope\":\"user\"}": "26.0.2",
+    "{\"source\":\"git:github.com/bry-guy/pi-secret-broker\",\"scope\":\"user\"}": "0.3.0",
+    "{\"source\":\"npm:@diegopetrucci/pi-fast\",\"scope\":\"user\"}": "0.1.14",
+    "{\"source\":\"git:github.com/bry-guy/pi-redaction\",\"scope\":\"user\"}": "0.1.0",
+    "{\"source\":\"npm:@estebanforge/pi-antigravity-bridge@1.16.0\",\"scope\":\"user\"}": "1.16.0"
   },
   "warnings": {
     "anthropicExtraUsage": false
+  },
+  "notices": {
+    "cacheMisses": false,
+    "cacheWarming": false,
+    "compactionCosts": false,
+    "reasoningDrops": false
   }
 }
