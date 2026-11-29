@@ -1,6 +1,6 @@
 ---
 name: external-writing-policy
-description: Apply before any write action in GitHub, Linear, Slack, Notion, or another external service (e.g. `gh pr create --body`, `gh pr edit --body`). Never author or publish external prose for the user.
+description: Apply before any write action in GitHub, Linear, Slack, Notion, or another external service (e.g. `gh pr create --body`, `gh pr edit --body`). Never author or publish external prose for the user, except PRs on bry-guy's personal repositories.
 ---
 
 # No External Prose
@@ -20,6 +20,16 @@ fact. Discovering unauthorized prose already sitting in a field (including
 prose this agent previously wrote there) is not license to modify that
 field — surface it to the user and let them act on it. The only exception
 is the empty-body case below, and only while the field is still empty.
+
+## Exception: personal PRs
+
+On a personal machine (`~/.config/dotfiles/identity-profile` is not `work`),
+acting as GitHub user `bry-guy` on a repository owned by `bry-guy`, you may
+write a pull request's title and body: create it with a body, and edit the
+body of a PR you opened. Keep it short and factual: what changed and why,
+how it was tested. This covers PR titles and bodies only; comments, reviews,
+replies, issues, and every other service keep the rules below. Never edit a
+body someone else wrote.
 
 **Drafts in the conversation are allowed.** When the user asks, write the
 message/comment/description text in the chat (or a local file) for them to
@@ -47,7 +57,8 @@ Linear ticket clearly associated with the work, preserving its canonical key.
 Do not guess or invent a ticket.
 
 If no Linear ticket is obviously associated, explicitly complain to the user
-that the work lacks one, then omit both the ticket and separator:
+that the work lacks one (except for personal PRs, which have none), then omit
+both the ticket and separator:
 
 ```text
 $action: $short_title
