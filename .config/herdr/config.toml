@@ -1,0 +1,60 @@
+onboarding = false
+
+[ui.toast]
+delivery = "herdr"
+
+[ui.sound]
+enabled = false
+
+[ui]
+status_indicators = "symbols"
+
+# Moonfly (dark) and Sunfly (light), switched with the terminal's appearance (~/script/theme-sync switches Ghostty).
+# Colours match ~/.claude/themes/{moonfly,sunfly}.json and ~/.config/tmux/theme.{dark,light}.conf.
+[theme]
+name = "one-dark"
+auto_switch = true
+dark_name = "one-dark"
+light_name = "one-light"
+
+[theme.custom]
+panel_bg = "reset"
+sidebar_bg = "reset"
+
+[theme.custom.dark]
+accent = "#cf87e8"
+active_row_bg = "#1c1c1c"
+selection_bg = "#24344d"
+surface_dim = "#121212"
+surface0 = "#1c1c1c"
+surface1 = "#303030"
+overlay0 = "#626262"
+overlay1 = "#949494"
+text = "#bdbdbd"
+subtext0 = "#b2b2b2"
+mauve = "#cf87e8"
+green = "#36c692"
+yellow = "#c6c684"
+red = "#ff5189"
+blue = "#80a0ff"
+teal = "#79dac8"
+peach = "#de935f"
+
+[theme.custom.light]
+accent = "#004ca0"
+active_row_bg = "#ded1bf"
+selection_bg = "#b8d6cb"
+surface_dim = "#dfd5c9"
+surface0 = "#ded1bf"
+surface1 = "#d2c5b5"
+overlay0 = "#8b7d6f"
+overlay1 = "#65594e"
+text = "#372d25"
+subtext0 = "#463c33"
+mauve = "#8a356f"
+green = "#006840"
+yellow = "#6e5000"
+red = "#b01018"
+blue = "#105c98"
+teal = "#005868"
+peach = "#884200"
