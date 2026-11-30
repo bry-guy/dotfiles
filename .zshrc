@@ -338,3 +338,15 @@ if [[ -z $WORK ]]; then
 	export PI_SYNC_SERVER_URL=https://pi-sync.bry-guy.net
 fi
 
+# pi --session <id> from another folder offers to fork the session; its file path resumes it in place.
+pi() {
+  local -a args=("$@") f
+  local i
+  for ((i = 1; i < $#args; i++)); do
+    [[ $args[i] == --session && $args[i+1] != */* ]] || continue
+    f=(~/.pi/agent/sessions/*/*_${args[i+1]}*.jsonl(N))
+    (( $#f == 1 )) && args[i+1]=$f[1]
+  done
+  command pi "${args[@]}"
+}
+
