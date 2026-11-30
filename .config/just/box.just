@@ -1,6 +1,8 @@
 # Claude agents on my Lumora box (LUMORA_BOX, default bryan), each in its own worktree ~/tasks/NAME, branch bryan/NAME.
 
-host := "box-" + env("LUMORA_BOX", "bryan")
+name := env("LUMORA_BOX", "bryan")
+host := "box-" + name
+platform := home_directory() / "lumora/lumora-platform"
 dx := home_directory() / "lumora/dx"
 
 # A Claude on the box working on BRIEF (the task, all it knows), from BASE (a pushed branch); then sweeps finished tasks
@@ -31,3 +33,7 @@ sweep:
 # My Claude setup onto the box (safe to re-run: it's how the box catches up)
 setup:
     "{{ dx }}/box-setup.sh"
+
+# The box kept up for DURATION (as 30m, 4h) though nothing runs on it, e.g. for Remote Control while away; ~$1/h
+awake duration:
+    uv run --project {{ quote(platform) }} dev box run-job --box {{ name }} --name "awake-$(date +%H%M%S)" -- sleep {{ quote(duration) }}
