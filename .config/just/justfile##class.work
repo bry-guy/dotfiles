@@ -1,0 +1,8 @@
+# My work recipes, from anywhere: just -g. Work machines only (yadm class work, set by ~/script/identity-apply).
+
+# Claude agents on my Lumora box: just -g box delegate | rm | sweep | setup
+mod box
+
+[private]
+default:
+    @{{ just_executable() }} --justfile {{ quote(justfile()) }} --list --list-submodules

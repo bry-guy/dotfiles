@@ -297,6 +297,7 @@ Inspect the current generated identity files:
 
 ### What identity apply writes locally
 - `~/.config/dotfiles/identity-profile`
+- yadm's `local.class` (the profile), which selects `##class.work` alternates such as `~/.config/just/justfile`
 - `~/.gitconfig.identity.local`
 - `~/.gitconfig.identity.work`
 - `~/.ssh/config.identity`
