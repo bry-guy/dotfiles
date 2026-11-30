@@ -1,8 +1,6 @@
 {
   "env": {
-    "CLAUDE_CODE_SUBAGENT_MODEL": "haiku",
-    "ANTHROPIC_MODEL": "claude-opus-5-5",
-    "CLAUDE_CODE_EFFORT_LEVEL": "low"
+    "CLAUDE_CODE_SUBAGENT_MODEL": "haiku"
   },
   "attribution": {
     "commit": "",
