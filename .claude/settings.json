@@ -25,6 +25,10 @@
           {
             "type": "command",
             "command": "if command -v rtk >/dev/null; then rtk hook claude; fi"
+          },
+          {
+            "type": "command",
+            "command": "if [ -d /box ]; then python3 \"$HOME/.claude/hooks/box-git-guard.py\"; fi"
           }
         ]
       }
@@ -35,6 +39,16 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/context-mode-cache-heal.mjs\""
+          }
+        ]
+      },
+      {
+        "matcher": "^(startup|resume|clear|compact|fork)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/herdr-agent-state.sh\" session",
+            "timeout": 10
           }
         ]
       }
@@ -76,13 +90,7 @@
   },
   "syntaxHighlightingDisabled": false,
   "alwaysThinkingEnabled": true,
-  "modelSettings": {
-    "claude-opus-5-5": {
-      "effortLevel": "medium"
-    }
-  },
   "autoCompactWindow": 204000,
-  "advisorModel": "claude-opus-5-5",
   "tui": "fullscreen",
   "voice": {
     "enabled": true,
