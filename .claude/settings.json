@@ -24,7 +24,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "rtk hook claude"
+            "command": "if command -v rtk >/dev/null; then rtk hook claude; fi"
           }
         ]
       }
@@ -34,7 +34,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/Users/bryan/.claude/hooks/context-mode-cache-heal.mjs\""
+            "command": "\"$HOME/.claude/hooks/context-mode-cache-heal.mjs\""
           }
         ]
       }
@@ -42,7 +42,7 @@
   },
   "statusLine": {
     "type": "command",
-    "command": "/Users/bryan/script/claude-statusline",
+    "command": "$HOME/script/claude-statusline",
     "padding": 0
   },
   "enabledPlugins": {
