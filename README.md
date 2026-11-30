@@ -132,7 +132,7 @@ If no profile is selected, `~/script/setup` still performs the baseline bootstra
 - `apps.personal`
 - `apps.work`
 
-`ai.common` currently includes shared AI/dev tooling such as `ccusage`, `claude-code`, `codex`, and `pi-coding-agent`.
+`ai.common` currently includes shared AI/dev tooling such as `ccusage`, `claude-code`, `codex`, `herdr`, and `pi-coding-agent`.
 
 `fonts.coding` provides a shared set of legible coding fonts with intermediate weights, including SF Mono, Google Sans Code, JetBrains Mono, Iosevka Term, Maple Mono, Monaspace, Recursive Mono, Caskaydia Cove, Commit Mono, and Atkinson Hyperlegible Mono.
 
