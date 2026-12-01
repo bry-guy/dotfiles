@@ -167,6 +167,34 @@ function aws_prompt_precmd() {
 
 add-zsh-hook precmd aws_prompt_precmd
 
+# herdr can't rename tabs automatically (its plugins see no command changes), so each shell names its tab the way
+# ~/.config/tmux/window-name.sh names tmux windows: command:repo, cc for claude, just:repo/recipe.
+# ~/script/herdr-tab-names then names agent tabs after their session (cc:<title>).
+# A tab named by hand keeps its name: only a number or another command:place label is replaced.
+if [[ -n $HERDR_TAB_ID ]] && (( $+commands[herdr] )); then
+    function herdr_tab_name() { # command [just recipe]
+        local cmd=${1:t} loc root
+        root=$(git rev-parse --show-toplevel 2>/dev/null) && loc=${root:t} || loc=${(D)PWD}
+        case $cmd in
+            claude) cmd=cc ;;
+            just) [[ $2 == -* ]] || loc+=${2:+/$2} ;;
+        esac
+        local name="$cmd:$loc"
+        [[ $name == $_herdr_tab_name ]] && return
+        _herdr_tab_name=$name
+        { # in the background: two herdr calls would slow every prompt
+            # a pane split off an agent's tab leaves the tab to the agent (herdr-tab-names)
+            herdr pane list 2>/dev/null | jq -e --arg t $HERDR_TAB_ID 'any(.result.panes[]; .tab_id == $t and .agent)' >/dev/null && return
+            local label=$(herdr tab get $HERDR_TAB_ID 2>/dev/null | jq -r '.result.tab.label // empty')
+            [[ $label == <-> || $label =~ '^[^ :]+:' ]] && herdr tab rename $HERDR_TAB_ID "$name" >/dev/null 2>&1
+        } &!
+    }
+    function herdr_tab_preexec() { local words=(${(z)3}); herdr_tab_name ${words[1]} ${words[2]}; }
+    function herdr_tab_precmd() { herdr_tab_name zsh; }
+    add-zsh-hook preexec herdr_tab_preexec
+    add-zsh-hook precmd herdr_tab_precmd
+fi
+
 ## Title Bar customization based on the terminal type
 case ${TERM} in
     alacritty)

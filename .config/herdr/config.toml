@@ -1,5 +1,10 @@
 onboarding = false
 
+[keys]
+prefix = "ctrl+space" # same as tmux
+previous_tab = ["prefix+p", "prefix+left"]
+next_tab = ["prefix+n", "prefix+right"]
+
 [ui.toast]
 delivery = "herdr"
 
@@ -8,6 +13,7 @@ enabled = false
 
 [ui]
 status_indicators = "symbols"
+prompt_new_tab_name = false # the shell names tabs (~/.zshrc herdr_tab_name)
 
 # Moonfly (dark) and Sunfly (light), switched with the terminal's appearance (~/script/theme-sync switches Ghostty).
 # Colours match ~/.claude/themes/{moonfly,sunfly}.json and ~/.config/tmux/theme.{dark,light}.conf.
