@@ -169,9 +169,9 @@ Only its declarative `settings.json` is tracked—credentials, installed package
 
 ### herdr tab names
 
-herdr tabs are named like tmux windows (`command:repo`); hand-named tabs keep their names:
+herdr tabs are named like tmux windows (`command:repo`) and numbered by position (`2. cc:dx`, the tab prefix+2 switches to); hand-named tabs keep their names:
 - `~/.zshrc` (`herdr_tab_name`) — names a tab after the command it runs, or `zsh:<repo>` at the prompt
-- `~/script/herdr-tab-names` — names agent tabs after their session title (`cc:<title>`) from herdr's `pane.updated` events
+- `~/script/herdr-tab-names` — names agent tabs after their session title (`cc:<title>`) from herdr's `pane.updated` events, and renumbers every tab on tab events
 - `~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist` — keeps that watcher running (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
 
 ### Automatic theme sync

@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Names each herdr tab running an agent after its session title (cc:<title>), as ~/.config/tmux/window-name.sh
-did in tmux. Runs under launchd (~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist) and exits when herdr's
+did in tmux, and numbers every tab by its position ("2. cc:dx"), the number prefix+2 switches to. Runs under launchd (~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist) and exits when herdr's
 server goes away, so launchd starts it again. ~/.zshrc (herdr_tab_name) names the other tabs: herdr sends no event
 when a command starts, only when a pane's title changes."""
 import json
@@ -14,6 +14,8 @@ import time
 SOCKET = os.path.expanduser("~/.config/herdr/herdr.sock")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 AUTO = re.compile(r"^\d+$|^[^ :]+:")  # a number or a command:place label; any other label was named by hand
+POSITION = re.compile(r"^\d+\. ")
+TAB_EVENTS = ("tab_created", "tab_closed", "tab_moved", "tab_renamed")
 
 
 def herdr(*args):
@@ -32,9 +34,18 @@ def rename(pane):
     new = name(pane)
     if not new:
         return
-    label = herdr("tab", "get", pane["tab_id"]).get("tab", {}).get("label", "")
+    label = POSITION.sub("", herdr("tab", "get", pane["tab_id"]).get("tab", {}).get("label", ""))
     if label != new and AUTO.match(label):
-        herdr("tab", "rename", pane["tab_id"], new)
+        herdr("tab", "rename", pane["tab_id"], new)  # number() adds the position on the tab_renamed event
+
+
+def number():
+    position = {}
+    for tab in herdr("tab", "list").get("tabs", []):  # in tab-bar order
+        position[tab["workspace_id"]] = n = position.get(tab["workspace_id"], 0) + 1
+        label = f"{n}. {POSITION.sub('', tab['label'])}"
+        if tab["label"] != label:
+            herdr("tab", "rename", tab["tab_id"], label)
 
 
 try:
@@ -43,11 +54,14 @@ try:
 except OSError:
     time.sleep(30)  # herdr isn't running; launchd tries again after this exits
     sys.exit(1)
-request = {"id": "tab-names", "method": "events.subscribe", "params": {"subscriptions": [{"type": "pane.updated"}]}}
+request = {"id": "tab-names", "method": "events.subscribe", "params": {"subscriptions": [{"type": "pane.updated"}, *({"type": e.replace("_", ".")} for e in TAB_EVENTS)]}}
 sock.sendall((json.dumps(request) + "\n").encode())
 for pane in herdr("pane", "list").get("panes", []):
     rename(pane)
+number()
 for line in sock.makefile():
     message = json.loads(line)
     if message.get("event") == "pane_updated":
         rename(message["data"]["pane"])
+    elif message.get("event") in TAB_EVENTS:
+        number()

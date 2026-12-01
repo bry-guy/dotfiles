@@ -186,6 +186,7 @@ if [[ -n $HERDR_TAB_ID ]] && (( $+commands[herdr] )); then
             # a pane split off an agent's tab leaves the tab to the agent (herdr-tab-names)
             herdr pane list 2>/dev/null | jq -e --arg t $HERDR_TAB_ID 'any(.result.panes[]; .tab_id == $t and .agent)' >/dev/null && return
             local label=$(herdr tab get $HERDR_TAB_ID 2>/dev/null | jq -r '.result.tab.label // empty')
+            label=${label#<->. } # ~/script/herdr-tab-names numbers tabs
             [[ $label == <-> || $label =~ '^[^ :]+:' ]] && herdr tab rename $HERDR_TAB_ID "$name" >/dev/null 2>&1
         } &!
     }
