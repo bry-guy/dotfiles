@@ -7,6 +7,7 @@ herdr sends no event when a command starts, only when a pane's title changes."""
 import json
 import os
 import re
+import select
 import socket
 import subprocess
 import sys
@@ -15,7 +16,7 @@ import time
 SOCKET = os.path.expanduser("~/.config/herdr/herdr.sock")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 POSITION = re.compile(r"^\d+\. ")
-EVENTS = ("pane.updated", "tab.created", "tab.closed", "tab.moved", "tab.renamed")
+EVENTS = ("pane.updated", "pane.closed", "pane.exited", "tab.created", "tab.closed", "tab.moved", "tab.renamed")
 
 
 def herdr(*args):
@@ -51,7 +52,16 @@ except OSError:
     sys.exit(1)
 request = {"id": "tab-names", "method": "events.subscribe", "params": {"subscriptions": [{"type": e} for e in EVENTS]}}
 sock.sendall((json.dumps(request) + "\n").encode())
+names = {e.replace(".", "_") for e in EVENTS}
 sync()
-for line in sock.makefile():
-    if json.loads(line).get("event") in [e.replace(".", "_") for e in EVENTS]:
+buffer = b""
+while True:
+    if not select.select([sock], [], [], 5)[0]:
+        sync()  # no events for 5s: sync anyway, as a tab can close without a tab.closed this sees
+        continue
+    data = sock.recv(65536)
+    if not data:
+        break  # herdr's server went away
+    *lines, buffer = (buffer + data).split(b"\n")
+    if any(json.loads(line).get("event") in names for line in lines if line):
         sync()
