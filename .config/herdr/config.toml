@@ -4,6 +4,8 @@ onboarding = false
 prefix = "ctrl+space" # same as tmux
 previous_tab = ["prefix+p", "prefix+left"]
 next_tab = ["prefix+n", "prefix+right"]
+move_tab_previous = "prefix+<" # same as tmux
+move_tab_next = "prefix+>"
 
 [ui.toast]
 delivery = "herdr"
