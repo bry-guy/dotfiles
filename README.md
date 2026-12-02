@@ -174,6 +174,12 @@ herdr tabs are named like tmux windows (`command:repo`) and numbered by position
 - `~/script/herdr-tab-names` — names agent tabs after their session title (`cc:<title>`) from herdr's `pane.updated` events, and renumbers every tab on tab and pane events (and every 5s, as a closed tab can go unreported)
 - `~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist` — keeps that watcher running (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
 
+### Idle language servers
+
+Each Claude Code session runs its own language servers (`typescript-language-server`, `gopls`, `lua-language-server`, `jdtls` from the LSP plugins), and an idle TypeScript one holds a gigabyte or more:
+- `~/script/lsp-reaper` — stops the language servers of sessions whose terminal has had no input for an hour (`IDLE` seconds); Claude starts them again on its next LSP request. Sessions without a terminal are left alone.
+- `~/Library/LaunchAgents/net.bryguy.lsp-reaper.plist` — runs it every 10 minutes, logging to `~/log/lsp-reaper.log` (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
+
 ### Automatic theme sync
 
 The tracked theme sync pieces are:
