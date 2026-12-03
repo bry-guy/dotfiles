@@ -17,7 +17,8 @@ enabled = false
 status_indicators = "symbols"
 prompt_new_tab_name = false # the shell names tabs (~/.zshrc herdr_tab_name)
 
-# Moonfly (dark) and Sunfly (light), switched with the terminal's appearance (~/script/theme-sync switches Ghostty).
+# one-dark and one-light recoloured as Moonfly (dark) and Sunfly (light), switched with the appearance Ghostty reports
+# (~/script/theme-sync switches Ghostty).
 # Colours match ~/.claude/themes/{moonfly,sunfly}.json and ~/.config/tmux/theme.{dark,light}.conf.
 [theme]
 name = "one-dark"
