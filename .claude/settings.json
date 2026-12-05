@@ -88,7 +88,6 @@
   },
   "syntaxHighlightingDisabled": false,
   "alwaysThinkingEnabled": true,
-  "autoCompactWindow": 204000,
   "tui": "fullscreen",
   "voice": {
     "enabled": true,

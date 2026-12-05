@@ -25,7 +25,8 @@ Every main-thread tool call resends the full conversation, so main-thread tool c
 - Delegate costly-but-simple work to cheap subagents: exploration needing 3+ searches/reads, dependency tracing, logs/tests/builds/lint output, GitHub/AWS reads, docs lookups, mechanical multi-file edits. Run independent ones in parallel; use a matching agent proactively.
 - Brief subagents completely (paths, goal, what's known) and demand a short return, e.g. "reply in under 150 words: file:line refs and the answer only." Don't pass the whole conversation to a subagent unless the task truly needs it.
 - Work directly only when the answer is already in context or needs one trivial, precisely known read or an obvious edit.
-- Treat subagent output as evidence, not judgment; don't repeat an investigation unless it was incomplete or contradictory. Subagents stay read-only outside scratch space, never consult the advisor, and return uncertainty to the parent.
+- Treat subagent output as evidence, not judgment; don't repeat an investigation unless it was incomplete or contradictory. Evidence subagents stay read-only outside scratch space; a writer subagent edits only the files its brief names. Neither consults the advisor, runs git, or deploys; both return uncertainty to the parent.
+- Farm out small write work only when it is (a) in files nothing else in flight touches, (b) specifiable in a few lines with exact paths, and (c) checked by a command the parent runs afterwards, with the parent reading the diff. Design, data models, debugging, and anything interdependent stay on the main thread: a cheap model's guess there costs more than it saves.
 - When you must do it yourself, batch several reads/greps/commands into one call and return only filtered results (pi: `codemode`). Don't dump large outputs into context; filter them (`rg -l`, `head`, ranged reads).
 
 Agent routing (same agent names in both; spawn via the subagent tool: `subagent` in pi, `Agent` in Claude Code):
@@ -35,6 +36,7 @@ Agent routing (same agent names in both; spawn via the subagent tool: `subagent`
 | Evidence gathering: repo exploration, dependency tracing, tests/builds/logs, GitHub PR data, read-only AWS, public docs | `Explore` |
 | Multi-step research or command work needing judgment between steps | `general-purpose` |
 | Plan-mode research (built-in, main model); plan review is the advisor's job | `Plan` |
+| Small, fully specified edits in files nobody else is touching | write-capable agent on the cheap model (`claude` in Claude Code) |
 
 On work machines, Claude Code subagents' Bash is enforced by `~/.claude/hooks/lumora-subagent-bash-guard.sh` (Claude only; pi has no guard).
 
@@ -42,4 +44,4 @@ For any GitHub PR or PR-stack review, load `pr-review` first so unresolved threa
 
 ## Advisor
 
-Follow the `advisor-discipline` skill for when to consult the advisor; load it when drafting a plan for multi-step work. Default: one review of the plan before execution, none to confirm completion.
+Follow the `advisor-discipline` skill for when and how to consult the advisor (in Claude Code, the `advisor` subagent with a curated brief, not the built-in tool); load it when drafting a plan for multi-step work. Default: one review of the plan before execution, none to confirm completion.
