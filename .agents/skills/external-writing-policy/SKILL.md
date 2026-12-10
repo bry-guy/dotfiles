@@ -1,6 +1,6 @@
 ---
 name: external-writing-policy
-description: Apply before any write action in GitHub, Linear, Slack, Notion, or another external service (e.g. `gh pr create --body`, `gh pr edit --body`). Never author or publish external prose for the user, except PRs on bry-guy's personal repositories.
+description: Apply before any write action in GitHub, Linear, Slack, Notion, or another external service (e.g. `gh pr create --body`, `gh pr edit --body`). Never author or publish external prose for the user, except bodies of Bryan's own PRs, which agents write and keep current without asking, and PRs on bry-guy's personal repositories.
 ---
 
 # No External Prose
@@ -8,18 +8,36 @@ description: Apply before any write action in GitHub, Linear, Slack, Notion, or 
 This is a standing user preference.
 
 Never compose, edit, populate, or publish user-facing prose in an external
-service. This includes comments, replies, reviews, messages, and
-issue or PR description/body fields. Do not create drafts inside the service, use
-templates or `--fill`, or derive prose from commits.
+service. This includes comments, replies, reviews, messages, issue
+descriptions, and PR bodies except as [Bryan's PR bodies](#bryans-pr-bodies)
+allows. Do not create drafts inside the service, use templates or `--fill`, or
+derive prose from commits.
 
 **Once a body or comment field is non-empty — whether the user wrote it,
 someone else wrote it, or it was left over from an earlier mistake — it is
-never touched again.** No editing, no clearing, no overwriting, no
+not touched without approval.** No editing, no clearing, no overwriting, no
 "fixing" it to be empty in order to comply with this policy after the
 fact. Discovering unauthorized prose already sitting in a field (including
-prose this agent previously wrote there) is not license to modify that
-field — surface it to the user and let them act on it. The only exception
-is the empty-body case below, and only while the field is still empty.
+prose this agent previously wrote there, or a footer a tool added) is not
+license to modify that field — surface it to the user and let them act on it,
+or ask for approval. A body of Bryan's own PR is the exception: see below.
+
+## Bryan's PR bodies
+
+PR bodies are the one kind of external prose an agent may write on a work
+repository. Bryan has pre-approved every body of his own PRs (PRs he authored,
+or that an agent opened for him): write them without asking.
+
+- **Keep each body current with its PR.** Whenever a push changes what a PR
+  does, how it was verified, or what it measured, rewrite the body (and the
+  title, if it no longer fits) in the same step as the push. A body that
+  describes an older version of the branch is a bug.
+- Write it with the `pr-body` skill. On work machines an AI attribution line is
+  welcome; on personal machines, add none.
+- Tell Bryan what changed in each body, in a line or two, after writing it.
+- When a claim or wording is uncertain, consult the advisor rather than asking
+  Bryan.
+- Never replace a body a person other than Bryan wrote: point it out instead.
 
 ## Exception: personal PRs
 

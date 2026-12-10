@@ -106,7 +106,8 @@ if [ "$mode" = "basher" ]; then
     *$'\n'*) block "basher may only run one-line commands." ;;
   esac
 
-  scratch_re='(/private)?/tmp/claude-[^[:space:]]+/scratchpad'
+  # A session's scratchpad, or a background job's temp folder ($CLAUDE_JOB_DIR/tmp).
+  scratch_re="((/private)?/tmp/claude-[^[:space:]]+/scratchpad|${HOME//./\\.}/\\.claude/jobs/[^/[:space:]]+/tmp)"
 
   # --- Scratchpad sandbox (relaxed) -----------------------------------------
   # Entered when the command sets cwd into the scratchpad via a leading
@@ -131,61 +132,98 @@ if [ "$mode" = "basher" ]; then
   fi
 
   # --- Strict tier (real repos) ---------------------------------------------
-  # Allowed operators: a single pipe chain into read-only filters, and
-  # redirection (>/>>) targeting a scratchpad path. Everything else is blocked.
-  if printf '%s\n' "$cmd" | grep -Eq '[;&`]|\$\(|<'; then
-    block "basher may not use command chaining (;, &&, &), backgrounding, input redirection, or command substitution."
+  # Allowed operators: a single pipe chain into read-only filters, redirection (>/>>) targeting a scratchpad path, a
+  # leading `cd <dir> &&`, and 2>&1 or >/dev/null. Everything else is blocked.
+  # Operators are read with quoted text removed, so a search pattern such as 'a|b' or "x;y" is not taken for a pipe or a
+  # chained command. $( and backticks still run inside double quotes, so only single-quoted text hides those.
+  sq="$(printf '%s' "$cmd" | sed -E "s/'[^']*'/''/g")"
+  uq="$(printf '%s' "$sq" | sed -E 's/"[^"]*"/""/g; s/[0-9]?>&[0-9]//g; s/[0-9]?>[[:space:]]*\/dev\/null//g')"
+  uq="$(printf '%s' "$uq" | sed -E 's/^cd[[:space:]]+[^[:space:];&|<>]+[[:space:]]*&&[[:space:]]*//')"
+
+  if printf '%s\n' "$sq" | grep -Eq '`|\$\('; then
+    block "basher may not use command substitution."
+  fi
+
+  # A chain (&&, ||, ;) is judged one command at a time, each by this whole guard as if run alone.
+  if printf '%s\n' "$uq" | grep -Eq '&&|\|\||;'; then
+    # System python first: a mise shim fails in any folder whose mise config is untrusted.
+    py=/usr/bin/python3; [ -x "$py" ] || py=python3
+    segs="$("$py" -c '
+import json, sys
+s, out, cur, q, i = sys.argv[1], [], "", None, 0
+while i < len(s):
+    c = s[i]
+    if q:
+        cur += c
+        if c == q: q = None
+        elif c == "\\" and q == "\"" and i + 1 < len(s): cur += s[i + 1]; i += 1
+    elif c in "\"'"'"'": q = c; cur += c
+    elif c == "\\" and i + 1 < len(s): cur += c + s[i + 1]; i += 1
+    elif s.startswith("&&", i) or s.startswith("||", i): out.append(cur); cur = ""; i += 1
+    elif c == ";": out.append(cur); cur = ""
+    else: cur += c
+    i += 1
+for seg in out + [cur]: print(json.dumps({"tool_input": {"command": seg.strip()}}))
+' "$cmd")" || block "could not split the command chain."
+    while IFS= read -r seg; do
+      printf '%s' "$seg" | "${BASH_SOURCE[0]}" "$1" || exit 2
+    done <<< "$segs"
+    exit 0
+  fi
+
+  if printf '%s\n' "$uq" | grep -Eq '[;&<]'; then
+    block "basher may not use command chaining (;, &&, &), backgrounding, or input redirection, except a leading cd <dir> &&."
   fi
 
   # Redirection: every > / >> target must be a scratchpad path.
-  if printf '%s\n' "$cmd" | grep -Eq '>'; then
-    redir_all=$(printf '%s\n' "$cmd" | grep -oE '>>?' | wc -l | tr -d ' ' || true)
-    redir_ok=$(printf '%s\n' "$cmd" | grep -oE ">>?[[:space:]]*${scratch_re}[^[:space:]]*" | wc -l | tr -d ' ' || true)
+  if printf '%s\n' "$uq" | grep -Eq '>'; then
+    redir_all=$(printf '%s\n' "$uq" | grep -oE '>>?' | wc -l | tr -d ' ' || true)
+    redir_ok=$(printf '%s\n' "$uq" | grep -oE ">>?[[:space:]]*${scratch_re}[^[:space:]]*" | wc -l | tr -d ' ' || true)
     if [ "$redir_all" != "$redir_ok" ]; then
-      block "basher redirection may target only a scratchpad path (.../claude-*/.../scratchpad/...)."
+      block "basher redirection may target only a scratchpad path."
     fi
   fi
 
   # Pipes: stages after the first must be read-only filters. The first stage is
   # validated against the allowlist below.
-  cmd_head="$cmd"
-  if printf '%s\n' "$cmd" | grep -q '|'; then
-    IFS='|' read -ra _stages <<< "$cmd" || true
+  cmd_head="$uq"
+  if printf '%s\n' "$uq" | grep -q '|'; then
+    IFS='|' read -ra _stages <<< "$uq" || true
     _i=1
     while [ "$_i" -lt "${#_stages[@]}" ]; do
       _stage="$(printf '%s' "${_stages[$_i]}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
       _bin="$(printf '%s' "$_stage" | awk '{print $1}')"
       case "$_bin" in
-        grep|head|tail|wc|sort|uniq|jq|cut) ;;
-        *) block "basher pipe stage '$_bin' is not a read-only filter (allowed: grep head tail wc sort uniq jq cut)." ;;
+        grep|rg|head|tail|wc|sort|uniq|jq|cut|tr|nl|column) ;;
+        *) block "basher pipe stage '$_bin' is not a read-only filter (allowed: grep rg head tail wc sort uniq jq cut tr nl column)." ;;
       esac
       _i=$((_i + 1))
     done
     cmd_head="$(printf '%s' "${_stages[0]}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   fi
 
-  if printf '%s\n' "$cmd" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*='; then
+  if printf '%s\n' "$uq" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*='; then
     block "basher may not set environment variables."
   fi
 
-  if printf '%s\n' "$cmd" | grep -Eiq '(^|[[:space:]])(sudo|rm|rmdir|mv|cp|chmod|chown|aws|curl|wget|ssh|scp|sftp|kubectl|mysql|redis-cli|brew|npx|npm|yarn)([[:space:]]|$)'; then
+  if printf '%s\n' "$uq" | grep -Eiq '(^|[[:space:]])(sudo|rm|rmdir|mv|cp|chmod|chown|aws|curl|wget|ssh|scp|sftp|kubectl|mysql|redis-cli|brew|npx|npm|yarn)([[:space:]]|$)'; then
     block "basher may not run mutating, network, remote-service, package-manager, or privileged commands outside the scratchpad."
   fi
 
-  if printf '%s\n' "$cmd" | grep -Eiq '(^|[[:space:]])git[[:space:]]+(add|commit|push|pull|fetch|merge|rebase|reset|checkout|switch|restore|clean|stash)([[:space:]]|$)'; then
+  if printf '%s\n' "$uq" | grep -Eiq '(^|[[:space:]])git[[:space:]]+(add|commit|push|pull|fetch|merge|rebase|reset|checkout|switch|restore|clean|stash)([[:space:]]|$)'; then
     block "basher may only run read-only git status/diff commands."
   fi
 
-  if printf '%s\n' "$cmd" | grep -Eiq '(^|[[:space:]])just[[:space:]]+(fix|run|serve|server|release|deploy)([[:space:]]|$)'; then
+  if printf '%s\n' "$uq" | grep -Eiq '(^|[[:space:]])just[[:space:]]+(fix|run|serve|server|release|deploy)([[:space:]]|$)'; then
     block "basher may not run mutating, remote lifecycle, release, or deploy just recipes."
   fi
 
-  if printf '%s\n' "$cmd" | grep -Eiq '(^|[[:space:]])(--write|format)(=|[[:space:]]|$)'; then
+  if printf '%s\n' "$uq" | grep -Eiq '(^|[[:space:]])(--write|format)(=|[[:space:]]|$)'; then
     block "basher may not run formatter/write commands."
   fi
 
-  if printf '%s\n' "$cmd" | grep -Eq '(^|[[:space:]])find([[:space:]]|$)' && \
-      printf '%s\n' "$cmd" | grep -Eq '(^|[[:space:]])-(exec|ok|delete)([[:space:]]|$)'; then
+  if printf '%s\n' "$uq" | grep -Eq '(^|[[:space:]])find([[:space:]]|$)' && \
+      printf '%s\n' "$uq" | grep -Eq '(^|[[:space:]])-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)([[:space:]]|$)'; then
     block "basher may not run mutating or exec-style find actions."
   fi
 
@@ -217,23 +255,63 @@ if [ "$mode" = "basher" ]; then
     fi
   fi
 
+  if printf '%s\n' "$uq" | grep -Eq '(^|[[:space:]|])sort[[:space:]][^|]*(-o|--output)'; then
+    block "basher sort may not write a file with -o."
+  fi
+
   # git log/show can write files (--output) or run external diff/textconv programs.
-  if printf '%s\n' "$cmd" | grep -Eiq '(^|[[:space:]])git[[:space:]]' && \
-      printf '%s\n' "$cmd" | grep -Eiq '(^|[[:space:]])--(output|ext-diff|textconv)(=|[[:space:]]|$)'; then
+  if printf '%s\n' "$uq" | grep -Eiq '(^|[[:space:]])git[[:space:]]' && \
+      printf '%s\n' "$uq" | grep -Eiq '(^|[[:space:]])--(output|ext-diff|textconv)(=|[[:space:]]|$)'; then
     block "basher git may not use --output, --ext-diff, or --textconv."
   fi
 
+  # `rtk proxy X` runs X unchanged and `rtk <tool>` runs that tool with filtered output; git -C <dir> and --no-pager
+  # only pick the repository and pager. Each is judged as the command it runs.
+  cmd_head="$(printf '%s' "$cmd_head" | sed -E 's/^rtk[[:space:]]+(proxy[[:space:]]+)?//; s/^git[[:space:]]+((-C[[:space:]]+[^[:space:]]+|--no-pager)[[:space:]]+)+/git /')"
+
   case "$cmd_head" in
-    git\ log|git\ log\ *|git\ show|git\ show\ *|git\ blame\ *) exit 0 ;;
+    git\ branch*)
+      if printf '%s\n' "$cmd_head" | grep -Eq '[[:space:]](-[a-zA-Z]*[dDmMcCfu]|--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description|track))'; then
+        block "basher may only list git branches."
+      fi
+      exit 0 ;;
+    git\ log|git\ log\ *|git\ show|git\ show\ *|git\ blame\ *|git\ grep\ *|git\ shortlog*|git\ describe*|git\ name-rev\ *) exit 0 ;;
+    git\ rev-parse\ *|git\ merge-base\ *|git\ cat-file\ *|git\ ls-tree\ *|git\ for-each-ref*|git\ worktree\ list*|git\ cherry\ *|git\ range-diff\ *) exit 0 ;;
     just\ --list|just\ status|just\ lint|just\ build|just\ build\ *|just\ test|just\ test\ *|just\ up|just\ up\ *|just\ down|just\ down\ *|just\ restart|just\ restart\ *) exit 0 ;;
     pnpm\ typecheck|pnpm\ typecheck\ *) exit 0 ;;
     pnpm\ exec\ biome\ check|pnpm\ exec\ biome\ check\ *) exit 0 ;;
-    git\ status|git\ status\ *|git\ diff|git\ diff\ *|git\ branch\ --show-current|git\ rev-parse\ --show-toplevel|git\ ls-files|git\ ls-files\ *) exit 0 ;;
-    rg|rg\ *|grep|grep\ *|find|find\ *|ls|ls\ *|pwd|tail|tail\ *|head|head\ *|wc|wc\ *|lsof|lsof\ *|ps|ps\ *|pgrep|pgrep\ *) exit 0 ;;
+    git\ status|git\ status\ *|git\ diff|git\ diff\ *|git\ ls-files|git\ ls-files\ *) exit 0 ;;
+    cd|cd\ *|rg|rg\ *|grep|grep\ *|find|find\ *|ls|ls\ *|pwd|tail|tail\ *|head|head\ *|wc|wc\ *|lsof|lsof\ *|ps|ps\ *|pgrep|pgrep\ *) exit 0 ;;
+    cat\ *|read\ *|diff\ *|cmp\ *|jq\ *|which\ *|command\ -v\ *|shasum\ *|stat\ *|du\ *|echo|echo\ *|printf\ *|date|date\ *|realpath\ *|basename\ *|dirname\ *) exit 0 ;;
+    sort\ *|cut\ *|nl\ *|column\ *) exit 0 ;;
+    mutagen\ sync\ list*|mutagen\ sync\ flush*) exit 0 ;;
     docker\ ps|docker\ ps\ *|docker\ logs|docker\ logs\ *|docker\ inspect|docker\ inspect\ *) exit 0 ;;
     flyway\ info|flyway\ info\ *|flyway\ validate|flyway\ validate\ *|flyway\ *\ info|flyway\ *\ info\ *|flyway\ *\ validate|flyway\ *\ validate\ *) exit 0 ;;
     psql\ --version|psql\ -l|psql\ --list|psql\ -l\ *|psql\ --list\ *|psql\ *\ -c\ *|psql\ *\ --command\ *|psql\ *\ --command=*|psql\ -c\ *|psql\ --command\ *|psql\ --command=*) exit 0 ;;
   esac
+
+  # sed prints a line range only; its w and e commands write files and run programs.
+  if printf '%s\n' "$cmd_head" | grep -Eq '^sed -n ' && \
+      printf '%s\n' "$cmd" | grep -Eq "(^|&&[[:space:]]*|proxy[[:space:]]+)sed -n ['\"]?[0-9\$]+(,[0-9\$]+)?p(;[0-9\$]+(,[0-9\$]+)?p)*['\"]?[[:space:]]"; then
+    exit 0
+  fi
+
+  # A Python script the agent wrote in its scratchpad, run with the system or the project's Python.
+  if printf '%s\n' "$cmd_head" | grep -Eq "^(uv run( --(with|project|directory) [^[:space:]]+| --quiet| -q)* )?python3? ${scratch_re}/[^[:space:]]+\.py([[:space:]]|$)"; then
+    exit 0
+  fi
+
+  # Builds, tests and data commands run on the dev box, where a mistake stays on the box. Its synced folders take no
+  # git writes, and the shared stack and lake are left as other sessions use them.
+  if printf '%s\n' "$cmd_head" | grep -Eq '^uv run( --project [^[:space:]]+| --quiet| -q)* dev box exec '; then
+      if printf '%s\n' "$cmd" | grep -Eiq '(^|[^[:alnum:]_-])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?(add|commit|push|pull|fetch|merge|rebase|reset|checkout|switch|restore|clean|stash|cherry-pick|am|apply|rm|mv)([[:space:]]|$)'; then
+        block "box exec may not run git writes: the box's folders are synced from the Mac."
+      fi
+      if printf '%s\n' "$cmd" | grep -Eiq 'dev[[:space:]]+stack[[:space:]]+(down|up|restart|init)|ercot-lake[[:space:]]+pull|(^|[^[:alnum:]_-])(deploy|sudo|aws)([[:space:]]|$)'; then
+        block "box exec may not restart the shared stack, pull the lake, deploy, use sudo, or call aws."
+      fi
+      exit 0
+  fi
 
   block "basher command is outside the allowed diagnostic command set."
 fi

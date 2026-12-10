@@ -177,6 +177,7 @@ if [[ -n $HERDR_TAB_ID ]] && (( $+commands[herdr] )); then
         root=$(git rev-parse --show-toplevel 2>/dev/null) && loc=${root:t} || loc=${(D)PWD}
         case $cmd in
             claude) cmd=cc ;;
+            pi) cmd=π ;;
             just) [[ $2 == -* ]] || loc+=${2:+/$2} ;;
         esac
         local name="$cmd:$loc"
@@ -347,14 +348,6 @@ fi
 # fnox activation is project-local via direnv/.envrc
 
 # zprof
-
-# pnpm
-export PNPM_HOME="/Users/bryan/Library/pnpm"
-case ":$PATH:" in
-  *":$PNPM_HOME:"*) ;;
-  *) export PATH="$PNPM_HOME:$PATH" ;;
-esac
-# pnpm end
 
 if [[ -n $WORK ]]; then
 		. $HOME/.zsh_work

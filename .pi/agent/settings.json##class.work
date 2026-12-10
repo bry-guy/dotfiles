@@ -1,5 +1,5 @@
 {
-  "theme": "dark",
+  "theme": "adaptive",
   "terminal": {
     "hyperlinks": true
   },
@@ -38,7 +38,9 @@
     "reserveTokens": 68000,
     "keepRecentTokens": 16384,
     "modelOverrides": {
-      "openai-codex/gpt-6.2-astra": { "reserveTokens": 32768 }
+      "openai-codex/gpt-6.2-astra": {
+        "reserveTokens": 32768
+      }
     }
   },
   "enabledModels": [
@@ -75,8 +77,9 @@
   ],
   "cacheWarming": "idle",
   "pi-summarize": {
-    "model": "anthropic/claude-haiku-5-5",
-    "thinking": "off"
+    "model": "openai-codex/gpt-6-luna",
+    "thinking": "low",
+    "tuiBreadcrumbs": true
   },
   "pi-keepalive": {
     "linger": "30m"
@@ -84,8 +87,8 @@
   "extensionChangelogVersions": {
     "{\"source\":\"git:github.com/nicobailon/pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
     "{\"source\":\"git:github.com/nicobailon/pi-web-access\",\"scope\":\"user\"}": "0.48.0",
-    "{\"source\":\"npm:@narumitw/pi-lsp\",\"scope\":\"user\"}": "0.49.12",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.3",
+    "{\"source\":\"npm:@narumitw/pi-lsp\",\"scope\":\"user\"}": "0.49.14",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.6.0",
     "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.7.0",
     "{\"source\":\"npm:@gotgenes/pi-subagents\",\"scope\":\"user\"}": "26.0.2",
     "{\"source\":\"git:github.com/bry-guy/pi-secret-broker\",\"scope\":\"user\"}": "0.3.0",

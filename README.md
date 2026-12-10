@@ -161,7 +161,7 @@ Apply a full profile:
 
 The default Pi profile uses Ponytail in `lite` mode through `~/.config/ponytail/config.json`.
 The default model is `anthropic/claude-opus-5-5` at `low` thinking.
-Advisor uses `anthropic/claude-opus-5-5` at `high` effort and is disabled when the executor is Opus 5.5 at `high` or above.
+On work machines, Pi uses Codex: Astra 6.2 (max) for advisor, Sol 6.2 (high) for general-purpose, Terra 6.1 (high) for Explore, and Luna 6 (low) for memory with Terra as fallback. The work advisor skips calls from Astra at max. Elsewhere, advisor uses `anthropic/claude-opus-5-5` at `high` effort and is disabled when the executor is Opus 5.5 at `high` or above.
 The isolated RPIV profile lives at `~/.pi/profiles/rpiv`; run it with the `rpiv` shell alias.
 Yadm selects `settings.json##class.work` on work machines (no Antigravity bridge or models) and `settings.json##default` elsewhere. Work Pi uses a 300,000 observed-source-token threshold for proactive compaction. Pi's native window limit still applies; Astra uses a smaller native reserve to make more of its context window available. Apply shared settings changes to both alternates. Only these declarative settings are tracked—credentials, installed packages, generated agents, and sessions remain machine-local.
 The Pi settings alternates go through a `pi-settings` git clean filter (`.pi/agent/.gitattributes`, configured by `yadm bootstrap`) that drops the keys Pi rewrites itself: `lastChangelogVersion`, `defaultProvider`, `defaultModel`, `defaultThinkingLevel`. They stay in the file locally but never show up in `yadm status` or commits.

@@ -7,7 +7,7 @@ Shared by pi (`~/.pi/agent/AGENTS.md` symlinks here) and Claude Code (`~/.claude
 - Prefer project-local `AGENTS.md` / `CLAUDE.md` instructions closer to the working directory when they are more specific.
 - Use the repository's documented workflow commands instead of lower-level build/test tools. Work machines (`~/.config/dotfiles/identity-profile` = `work`, which sets `WORK=1` in `~/.zshrc`) use `just` recipes (`just --list`); personal machines use `mise` tasks (`mise tasks`). A repo's own docs win over this default.
 - Confirm with the user before changing a project's `AGENTS.md` / `CLAUDE.md`.
-- Never add AI attribution to commits or PRs: no "Co-Authored-By: Claude", "Generated with …", or similar footers.
+- AI attribution on commits and PRs: on work machines, keep it (the default "Co-Authored-By: Claude" trailer and "Generated with …" line, or Claude as a co-author); work is AI-native. On personal machines, add none.
 - Machine-local tool activation may wrap project workflow commands, but project workflow commands must not invoke machine-local tool activation.
   - Local environment/tool managers may run `just`.
   - `justfile` / `justfile.local` recipes call underlying tools directly and assume required tools are on `PATH`.
