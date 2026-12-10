@@ -28,6 +28,11 @@ def agent_name(pane):
     agent, title = pane.get("agent"), (pane.get("terminal_title_stripped") or "").strip()
     if not agent or not title or title == "Claude Code" or UUID.match(title):
         return None
+    if agent == "pi":
+        title = title.removeprefix("π - ")
+        if cwd := pane.get("cwd"):
+            title = title.removesuffix(f" - {os.path.basename(cwd)}")
+        return f"π:{title}"
     return f"{'cc' if agent == 'claude' else agent}:{title}"
 
 
