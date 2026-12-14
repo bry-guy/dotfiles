@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+"""Stops the language servers of Claude sessions whose terminal has had no input for an hour (IDLE seconds): each session
+runs its own, and an idle TypeScript one holds a gigabyte or more. Claude starts a stopped one again on its next LSP
+request. Runs every 10 minutes under launchd (~/Library/LaunchAgents/net.bryguy.lsp-reaper.plist)."""
+import collections
+import os
+import re
+import signal
+import subprocess
+import time
+
+IDLE = int(os.environ.get("IDLE", 3600))
+# the commands of the LSP plugins in ~/.claude/settings.json
+LSP = {"typescript-language-server", "gopls", "lua-language-server", "jdtls"}
+
+procs, children = {}, collections.defaultdict(list)
+for line in subprocess.run(["ps", "-axo", "pid=,ppid=,tty=,args="], capture_output=True, text=True).stdout.splitlines():
+    pid, ppid, tty, args = line.split(None, 3)
+    procs[int(pid)] = (int(ppid), tty, args)
+    children[int(ppid)].append(int(pid))
+
+
+def tree(pid):
+    return [pid] + [d for c in children[pid] for d in tree(c)]
+
+
+for pid, (ppid, _, args) in procs.items():
+    # the program, or the script node or python runs
+    if ppid not in procs or not LSP & {os.path.basename(a) for a in args.split()[:2]}:
+        continue
+    _, tty, parent = procs[ppid]
+    if not re.match(r"(\S*/)?claude\b", parent) or tty == "??":
+        continue  # not a Claude session's, or no terminal to tell idleness by
+    idle = time.time() - os.stat(f"/dev/{tty}").st_atime  # a terminal's access time is its last input
+    if idle < IDLE:
+        continue
+    print(f"{time.strftime('%F %T')} {tty} idle {idle / 3600:.1f}h: stopping {pid} {args[:100]}", flush=True)
+    for p in tree(pid):
+        try:
+            os.kill(p, signal.SIGTERM)
+        except ProcessLookupError:
+            pass

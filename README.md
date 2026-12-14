@@ -132,7 +132,7 @@ If no profile is selected, `~/script/setup` still performs the baseline bootstra
 - `apps.personal`
 - `apps.work`
 
-`ai.common` currently includes shared AI/dev tooling such as `ccusage`, `claude-code`, `codex`, and `pi-coding-agent`.
+`ai.common` currently includes shared AI/dev tooling such as `ccusage`, `claude-code`, `codex`, `herdr`, and `pi-coding-agent`.
 
 `fonts.coding` provides a shared set of legible coding fonts with intermediate weights, including SF Mono, Google Sans Code, JetBrains Mono, Iosevka Term, Maple Mono, Monaspace, Recursive Mono, Caskaydia Cove, Commit Mono, and Atkinson Hyperlegible Mono.
 
@@ -161,11 +161,24 @@ Apply a full profile:
 
 The default Pi profile uses Ponytail in `lite` mode through `~/.config/ponytail/config.json`.
 The default model is `anthropic/claude-opus-5-5` at `low` thinking.
-Advisor uses `anthropic/claude-opus-5-5` at `high` effort and is disabled when the executor is Opus 5.5 at `high` or above.
+On work machines, Pi uses Codex: Astra 6.2 (max) for advisor, Sol 6.2 (high) for general-purpose, Terra 6.1 (high) for Explore, and Luna 6 (low) for memory with Terra as fallback. The work advisor skips calls from Astra at max. Elsewhere, advisor uses `anthropic/claude-opus-5-5` at `high` effort and is disabled when the executor is Opus 5.5 at `high` or above.
 The isolated RPIV profile lives at `~/.pi/profiles/rpiv`; run it with the `rpiv` shell alias.
-Only its declarative `settings.json` is tracked—credentials, installed packages, generated agents, and sessions remain machine-local.
-`~/.pi/agent/settings.json` goes through a `pi-settings` git clean filter (`.pi/agent/.gitattributes`, configured by `yadm bootstrap`) that drops the keys Pi rewrites itself: `lastChangelogVersion`, `defaultProvider`, `defaultModel`, `defaultThinkingLevel`. They stay in the file locally but never show up in `yadm status` or commits.
+Yadm selects `settings.json##class.work` on work machines (no Antigravity bridge or models) and `settings.json##default` elsewhere. Work Pi uses a 300,000 observed-source-token threshold for proactive compaction. Pi's native window limit still applies; Astra uses a smaller native reserve to make more of its context window available. Apply shared settings changes to both alternates. Only these declarative settings are tracked—credentials, installed packages, generated agents, and sessions remain machine-local.
+The Pi settings alternates go through a `pi-settings` git clean filter (`.pi/agent/.gitattributes`, configured by `yadm bootstrap`) that drops the keys Pi rewrites itself: `lastChangelogVersion`, `defaultProvider`, `defaultModel`, `defaultThinkingLevel`. They stay in the file locally but never show up in `yadm status` or commits.
 `~/.claude/settings.json` uses a `claude-settings` filter the same way for `model` and `effortLevel` (written by `/model` and `/effort`); Claude's defaults (Opus 5.5, low effort) are pinned through `ANTHROPIC_MODEL` and `CLAUDE_CODE_EFFORT_LEVEL` in its `env` block.
+
+### herdr tab names
+
+herdr tabs are named like tmux windows (`command:repo`) and numbered by position (`2. cc:dx`, the tab prefix+2 switches to); these names always win over a name given by hand:
+- `~/.zshrc` (`herdr_tab_name`) — names a tab after the command it runs, or `zsh:<repo>` at the prompt
+- `~/script/herdr-tab-names` — names agent tabs after their session title (`cc:<title>`) from herdr's `pane.updated` events, and renumbers every tab on tab and pane events (and every 5s, as a closed tab can go unreported)
+- `~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist` — keeps that watcher running (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
+
+### Idle language servers
+
+Each Claude Code session runs its own language servers (`typescript-language-server`, `gopls`, `lua-language-server`, `jdtls` from the LSP plugins), and an idle TypeScript one holds a gigabyte or more:
+- `~/script/lsp-reaper` — stops the language servers of sessions whose terminal has had no input for an hour (`IDLE` seconds); Claude starts them again on its next LSP request. Sessions without a terminal are left alone.
+- `~/Library/LaunchAgents/net.bryguy.lsp-reaper.plist` — runs it every 10 minutes, logging to `~/log/lsp-reaper.log` (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
 
 ### Automatic theme sync
 
@@ -199,7 +212,7 @@ Useful commands:
 
 ### Claude Vim cursor shapes
 
-`~/.local/bin/claude` points to the tracked `~/script/claude` launcher. For interactive sessions, the launcher proxies the terminal while `~/script/claude-statusline` forwards Claude's `vim.mode` over a local socket: block for Normal/Visual and bar for Insert. The proxy also uses a bar while Claude's slash-command line is open and restores the block when it closes. Noninteractive Claude invocations pass straight through to the installed executable. Ghostty defaults to a nonblinking bar for shell input. This is a local workaround for [anthropics/claude-code#32469](https://github.com/anthropics/claude-code/issues/32469).
+`~/.local/bin/claude` points to the tracked `~/script/claude` launcher. For interactive sessions, the launcher proxies the terminal while `~/script/claude-statusline` forwards Claude's `vim.mode` over a local socket: block for Normal/Visual and bar for Insert. The proxy also uses a bar while Claude's slash-command line is open and restores the block when it closes. Noninteractive Claude invocations pass straight through to the installed executable. Ghostty defaults to a nonblinking bar for shell input. This is a local workaround for [anthropics/claude-code#32469](https://github.com/anthropics/claude-code/issues/32469). The status line itself shows the model, the session's cost and its context use from what Claude passes in, and today's and the current 5-hour block's cost from `ccusage`. Those two figures are shared by every session, so one background `ccusage` run refreshes them in `~/.cache/claude-statusline/usage.json` at most once a minute, and drawing the line never waits for it.
 
 `brew-apply-profile` automatically taps any required taps declared by the manifests and will continue past a failing manifest, then report a skipped-manifest summary at the end.
 
@@ -297,6 +310,7 @@ Inspect the current generated identity files:
 
 ### What identity apply writes locally
 - `~/.config/dotfiles/identity-profile`
+- yadm's `local.class` (the profile), which selects `##class.work` alternates such as `~/.config/just/justfile`
 - `~/.gitconfig.identity.local`
 - `~/.gitconfig.identity.work`
 - `~/.ssh/config.identity`

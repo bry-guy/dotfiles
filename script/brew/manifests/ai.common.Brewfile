@@ -1,4 +1,5 @@
 brew "ccusage"
+brew "herdr"
 brew "pi-coding-agent"
 cask "claude-code"
 cask "codex"

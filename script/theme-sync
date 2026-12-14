@@ -209,7 +209,9 @@ PY
 # Theme selections live in tracked settings; runtime sync only replaces the
 # ignored adaptive projections above.
 atomic_write "$tmux_theme_target" < "$tmux_theme_source"
-if [[ "${1:-auto}" == "auto" ]]; then
+# Pin Ghostty's theme only for a mode that differs from the system's: a pinned theme makes Ghostty report light to
+# apps that ask (herdr), whatever the system appearance. dark-notify passes the system's mode, so it never pins.
+if [[ "${1:-auto}" == "auto" || "$mode" == "$(detect_appearance)" ]]; then
   rm -f "$ghostty_theme_override"
 else
   atomic_write "$ghostty_theme_override" <<EOF

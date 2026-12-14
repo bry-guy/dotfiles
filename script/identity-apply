@@ -105,6 +105,8 @@ if [ -z "$work_public_key" ] && [ "$profile" = "work" ]; then
 fi
 
 printf '%s\n' "$profile" > "$HOME/.config/dotfiles/identity-profile"
+# yadm alternates named ##class.work (e.g. ~/.config/just/justfile) exist only on work machines.
+yadm config local.class "$profile" && yadm alt >/dev/null
 printf '%s\n' "$personal_public_key" > "$personal_key_file"
 chmod 600 "$personal_key_file"
 

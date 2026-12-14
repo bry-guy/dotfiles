@@ -2,3 +2,9 @@
 "npm:skills" = "latest"
 # Global exceptions to the normal policy below.
 # Prefer Brew for machine-global tools and project-local mise.toml files for project tooling.
+
+[env]
+# pnpm runs the version mise pins and never downloads the one a package.json's packageManager names;
+# a mismatch only warns, so bump the mise pin. pnpm 11+ reads pm_on_fail, pnpm 10 the npm_config_ one.
+pnpm_config_pm_on_fail = "warn"
+npm_config_manage_package_manager_versions = "false"

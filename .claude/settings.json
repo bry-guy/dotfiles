@@ -1,12 +1,6 @@
 {
   "env": {
-    "CLAUDE_CODE_SUBAGENT_MODEL": "haiku",
-    "ANTHROPIC_MODEL": "claude-opus-5-5",
-    "CLAUDE_CODE_EFFORT_LEVEL": "low"
-  },
-  "attribution": {
-    "commit": "",
-    "pr": ""
+    "CLAUDE_CODE_SUBAGENT_MODEL": "haiku"
   },
   "permissions": {
     "allow": [
@@ -24,7 +18,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "rtk hook claude"
+            "command": "if command -v rtk >/dev/null; then rtk hook claude; fi"
+          },
+          {
+            "type": "command",
+            "command": "if [ -d /box ]; then python3 \"$HOME/.claude/hooks/box-git-guard.py\"; fi"
           }
         ]
       }
@@ -34,7 +32,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"/Users/bryan/.claude/hooks/context-mode-cache-heal.mjs\""
+            "command": "\"$HOME/.claude/hooks/context-mode-cache-heal.mjs\""
+          }
+        ]
+      },
+      {
+        "matcher": "^(startup|resume|clear|compact|fork)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/herdr-agent-state.sh\" session",
+            "timeout": 10
           }
         ]
       }
@@ -42,7 +50,7 @@
   },
   "statusLine": {
     "type": "command",
-    "command": "/Users/bryan/script/claude-statusline",
+    "command": "$HOME/script/claude-statusline",
     "padding": 0
   },
   "enabledPlugins": {
@@ -76,13 +84,6 @@
   },
   "syntaxHighlightingDisabled": false,
   "alwaysThinkingEnabled": true,
-  "modelSettings": {
-    "claude-opus-5-5": {
-      "effortLevel": "medium"
-    }
-  },
-  "autoCompactWindow": 204000,
-  "advisorModel": "claude-opus-5-5",
   "tui": "fullscreen",
   "voice": {
     "enabled": true,
@@ -96,5 +97,6 @@
   "inputNeededNotifEnabled": true,
   "agentPushNotifEnabled": true,
   "skipAutoPermissionPrompt": true,
-  "voiceEnabled": true
+  "voiceEnabled": true,
+  "autoCompactWindow": 400000
 }
