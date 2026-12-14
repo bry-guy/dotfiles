@@ -1,5 +1,5 @@
 {
-  "modelKey": "anthropic/claude-opus-5-5",
+  "modelKey": "tier/advisor",
   "effort": "high",
   "disabledForModels": [
     {

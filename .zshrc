@@ -355,6 +355,8 @@ fi
 
 # pi-sync (personal machines only)
 if [[ -z $WORK ]]; then
+	# The shared sync token lives in the Keychain (service pi-sync-token), never in this repo.
+	export PI_SYNC_TOKEN=$(security find-generic-password -s pi-sync-token -a "$USER" -w 2>/dev/null)
 	export PI_SYNC_SERVER_URL=https://pi-sync.bry-guy.net
 fi
 

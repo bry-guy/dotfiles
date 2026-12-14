@@ -28,7 +28,8 @@
     "git:github.com/bry-guy/pi-mounts",
     "git:github.com/bry-guy/pi-secret-broker",
     "git:github.com/bry-guy/pi-redaction",
-    "git:github.com/bry-guy/pi-antigravity-bridge"
+    "git:github.com/bry-guy/pi-antigravity-bridge",
+    "git:github.com/bry-guy/mem"
   ],
   "editorPaddingX": 2,
   "hideThinkingBlock": true,
@@ -53,13 +54,13 @@
   "tuiMode": "fullscreen",
   "observational-memory": {
     "model": {
-      "provider": "anthropic",
-      "id": "claude-haiku-5-5",
-      "thinking": "low"
+      "provider": "tier",
+      "id": "notary",
+      "thinking": "off"
     },
     "fallbackModel": {
       "provider": "antigravity",
-      "id": "gemini-3-8-flash",
+      "id": "gemini-4-hydrogen",
       "thinking": "off"
     },
     "showWorkerNotifications": false,
@@ -74,7 +75,7 @@
   ],
   "cacheWarming": "idle",
   "pi-summarize": {
-    "model": "anthropic/claude-haiku-5-5",
+    "model": "tier/notary",
     "thinking": "off"
   },
   "pi-keepalive": {
@@ -83,10 +84,10 @@
   "extensionChangelogVersions": {
     "{\"source\":\"git:github.com/nicobailon/pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
     "{\"source\":\"git:github.com/nicobailon/pi-web-access\",\"scope\":\"user\"}": "0.48.0",
-    "{\"source\":\"npm:@narumitw/pi-lsp\",\"scope\":\"user\"}": "0.49.12",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.5.3",
-    "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.7.0",
-    "{\"source\":\"npm:@gotgenes/pi-subagents\",\"scope\":\"user\"}": "26.0.2",
+    "{\"source\":\"npm:@narumitw/pi-lsp\",\"scope\":\"user\"}": "0.49.14",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.6.1",
+    "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.9.0",
+    "{\"source\":\"npm:@gotgenes/pi-subagents\",\"scope\":\"user\"}": "27.0.0",
     "{\"source\":\"git:github.com/bry-guy/pi-secret-broker\",\"scope\":\"user\"}": "0.3.0",
     "{\"source\":\"npm:@diegopetrucci/pi-fast\",\"scope\":\"user\"}": "0.1.14",
     "{\"source\":\"git:github.com/bry-guy/pi-redaction\",\"scope\":\"user\"}": "0.1.0",

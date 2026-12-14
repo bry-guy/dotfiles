@@ -4,8 +4,7 @@ description: Fast read-only search agent for locating code. Use it to find files
 tools: read, bash, grep, find, ls
 extensions: true
 skills: true
-model: anthropic/claude-haiku-5-5
-thinking: high
+model: tier/subagent
 prompt_mode: replace
 ---
 

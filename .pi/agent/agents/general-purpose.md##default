@@ -5,7 +5,6 @@ description: General-purpose agent for researching complex questions, searching 
 tools: read, bash, edit, write, grep, find, ls
 extensions: true
 skills: true
-model: anthropic/claude-haiku-5-5
-thinking: high
+model: tier/subagent
 prompt_mode: append
 ---

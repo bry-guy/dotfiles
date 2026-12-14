@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+LABEL="net.bryguy.llama-embed"
+PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
+UID_NUM="$(id -u)"
+
+case "${1:-status}" in
+  on|start)
+    launchctl bootstrap "gui/${UID_NUM}" "$PLIST" 2>/dev/null || launchctl kickstart -k "gui/${UID_NUM}/${LABEL}"
+    echo "llama-embed: started (auto-sleeps to ~110 MB after 5m idle)"
+    ;;
+  off|stop)
+    launchctl bootout "gui/${UID_NUM}/${LABEL}" 2>/dev/null || true
+    echo "llama-embed: stopped (0 MB)"
+    ;;
+  status)
+    PID="$(pgrep -f 'llama-server.*8081' | head -n 1 || true)"
+    if [[ -n "$PID" ]]; then
+      RSS_KB="$(ps -o rss= -p "$PID" | tr -d ' ')"
+      RSS_MB="$((RSS_KB / 1024))"
+      echo "llama-embed: running (pid=${PID}, rss=${RSS_MB} MB)"
+    else
+      echo "llama-embed: stopped"
+    fi
+    ;;
+  *)
+    echo "usage: llama-embed [on|off|status]" >&2
+    exit 2
+    ;;
+esac

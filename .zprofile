@@ -10,3 +10,8 @@ elif [ "$(uname -m)" = 'x86_64' ]; then
 		eval "$(/usr/local/bin/brew shellenv)"
 		source $HOMEBREW_PREFIX/opt/antidote/share/antidote/antidote.zsh
 fi
+
+case ":$PATH:" in
+	*":$HOME/.local/bin:"*) ;;
+	*) export PATH="$HOME/.local/bin:$PATH" ;;
+esac

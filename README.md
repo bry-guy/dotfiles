@@ -180,6 +180,12 @@ Each Claude Code session runs its own language servers (`typescript-language-ser
 - `~/script/lsp-reaper` — stops the language servers of sessions whose terminal has had no input for an hour (`IDLE` seconds); Claude starts them again on its next LSP request. Sessions without a terminal are left alone.
 - `~/Library/LaunchAgents/net.bryguy.lsp-reaper.plist` — runs it every 10 minutes, logging to `~/log/lsp-reaper.log` (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
 
+### Local embeddings (llama-embed)
+
+Personal machines run a local `llama-server` for `Qwen3-Embedding-0.6B` on `127.0.0.1:8081` (used by `mem`), sleeping to ~110 MB RSS after 5 minutes idle and waking automatically on the next request:
+- `~/Library/LaunchAgents/net.bryguy.llama-embed.plist` — LaunchAgent running `llama-server` (`-c 2048 -ub 2048 -np 1 --sleep-idle-seconds 300`)
+- `~/script/llama-embed` — manual toggle (`on` | `off` | `status`) to start, stop to 0 MB, or check RSS
+
 ### Automatic theme sync
 
 The tracked theme sync pieces are:

@@ -218,9 +218,14 @@ case "$command_name" in
     if [[ "$pane_title" == "π - "* ]]; then
       command_name="pi"
     fi
-    if [[ "$pane_title" == "π - "*" - ${pane_path##*/}" ]]; then
-      session_name="${pane_title#π - }"
-      session_name="${session_name%" - ${pane_path##*/}"}"
+    # Pi titles are "π - <session> - <folder>"; in a pi project the folder is the project name, not the pane's folder.
+    if [[ "$pane_title" == "π - "*" - "* ]]; then
+      title_rest="${pane_title#π - }"
+      title_folder="${title_rest##* - }"
+      session_name="${title_rest% - *}"
+      if [[ "$title_folder" != "${pane_path##*/}" ]]; then
+        session_name="$title_folder:$session_name"
+      fi
     fi
     ;;
   claude|python*)
