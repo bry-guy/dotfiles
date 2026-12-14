@@ -46,17 +46,6 @@
           }
         ]
       }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "sh \"$HOME/.claude/hooks/mem-ingest.sh\"",
-            "timeout": 10
-          }
-        ]
-      }
     ]
   },
   "statusLine": {
@@ -71,7 +60,8 @@
     "typescript-lsp@claude-plugins-official": true,
     "context-mode@context-mode": true,
     "ponytail@ponytail": true,
-    "whiteboard@devfast": true
+    "whiteboard@devfast": true,
+    "mem@mem": true
   },
   "extraKnownMarketplaces": {
     "context-mode": {
@@ -91,10 +81,17 @@
         "source": "github",
         "repo": "devdotfast/whiteboard"
       }
+    },
+    "mem": {
+      "source": {
+        "source": "github",
+        "repo": "bry-guy/mem"
+      }
     }
   },
   "syntaxHighlightingDisabled": false,
   "alwaysThinkingEnabled": true,
+  "autoCompactWindow": 400000,
   "tui": "fullscreen",
   "voice": {
     "enabled": true,
@@ -108,6 +105,5 @@
   "inputNeededNotifEnabled": true,
   "agentPushNotifEnabled": true,
   "skipAutoPermissionPrompt": true,
-  "voiceEnabled": true,
-  "autoCompactWindow": 400000
+  "voiceEnabled": true
 }
