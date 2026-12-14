@@ -1,5 +1,6 @@
 brew "ccusage"
 brew "herdr"
+brew "llama.cpp"
 brew "pi-coding-agent"
 cask "claude-code"
 cask "codex"

@@ -67,3 +67,12 @@ red = "#b01018"
 blue = "#105c98"
 teal = "#005868"
 peach = "#884200"
+
+# mem (github.com/bry-guy/mem): briefing and Ledger picker
+[[keys.command]]
+key = "prefix+alt+m"
+type = "popup"
+command = "$HOME/.local/bin/mem ui"
+width = "90%"
+height = "90%"
+description = "mem briefing & ledger"

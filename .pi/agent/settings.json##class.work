@@ -27,7 +27,8 @@
     "git:github.com/bry-guy/pi-projects",
     "git:github.com/bry-guy/pi-mounts",
     "git:github.com/bry-guy/pi-secret-broker",
-    "git:github.com/bry-guy/pi-redaction"
+    "git:github.com/bry-guy/pi-redaction",
+    "git:github.com/bry-guy/mem"
   ],
   "editorPaddingX": 2,
   "hideThinkingBlock": true,

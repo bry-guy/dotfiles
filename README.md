@@ -132,7 +132,7 @@ If no profile is selected, `~/script/setup` still performs the baseline bootstra
 - `apps.personal`
 - `apps.work`
 
-`ai.common` currently includes shared AI/dev tooling such as `ccusage`, `claude-code`, `codex`, `herdr`, and `pi-coding-agent`.
+`ai.common` currently includes shared AI/dev tooling such as `ccusage`, `claude-code`, `codex`, `herdr`, `llama.cpp`, and `pi-coding-agent`.
 
 `fonts.coding` provides a shared set of legible coding fonts with intermediate weights, including SF Mono, Google Sans Code, JetBrains Mono, Iosevka Term, Maple Mono, Monaspace, Recursive Mono, Caskaydia Cove, Commit Mono, and Atkinson Hyperlegible Mono.
 
@@ -180,10 +180,17 @@ Each Claude Code session runs its own language servers (`typescript-language-ser
 - `~/script/lsp-reaper` — stops the language servers of sessions whose terminal has had no input for an hour (`IDLE` seconds); Claude starts them again on its next LSP request. Sessions without a terminal are left alone.
 - `~/Library/LaunchAgents/net.bryguy.lsp-reaper.plist` — runs it every 10 minutes, logging to `~/log/lsp-reaper.log` (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
 
+### mem
+
+[`mem`](https://github.com/bry-guy/mem) indexes every Claude Code and pi transcript into a searchable Ledger. Clone it to `~/dev/mem` and run `mise run install` (to `~/.local/bin/mem`) once per machine; its config and data stay machine-local in `~/.local/share/mem/` (`config.json`: judge on `127.0.0.1:8082`, embeddings on `127.0.0.1:8081`).
+- pi: the `git:github.com/bry-guy/mem` package in `.pi/agent/settings.json` (both profiles) adds the `mem_*` tools and ingests each run
+- Claude Code: `~/.claude/hooks/mem-ingest.sh` (a `Stop` hook) ingests each session as its turns end, and judges or embeds it when `MEM_AUTO_JUDGE` / `MEM_AUTO_EMBED` are `1`; `~/.claude/skills/mem` teaches the CLI
+- herdr: `prefix+alt+m` opens `mem ui` in a popup (`.config/herdr/config.toml`)
+
 ### Local embeddings (llama-embed)
 
-Personal machines run a local `llama-server` for `Qwen3-Embedding-0.6B` on `127.0.0.1:8081` (used by `mem`), sleeping to ~110 MB RSS after 5 minutes idle and waking automatically on the next request:
-- `~/Library/LaunchAgents/net.bryguy.llama-embed.plist` — LaunchAgent running `llama-server` (`-c 2048 -ub 2048 -np 1 --sleep-idle-seconds 300`)
+Every machine runs a local `llama-server` for `Qwen3-Embedding-0.6B` on `127.0.0.1:8081` (used by `mem`), sleeping to ~110 MB RSS after 5 minutes idle and waking automatically on the next request:
+- `~/Library/LaunchAgents/net.bryguy.llama-embed.plist` — LaunchAgent running `llama-server` (`-c 16384 -ub 16384 -np 1 --sleep-idle-seconds 300`; `launchctl bootstrap gui/$(id -u) <plist>` once per machine)
 - `~/script/llama-embed` — manual toggle (`on` | `off` | `status`) to start, stop to 0 MB, or check RSS
 
 ### Automatic theme sync
