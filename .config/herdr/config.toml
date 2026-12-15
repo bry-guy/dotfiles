@@ -2,10 +2,16 @@ onboarding = false
 
 [keys]
 prefix = "ctrl+space" # same as tmux
+# panes: herdr's default prefix+h/j/k/l (navigate mode: arrows for workspaces, h/j/k/l for panes)
 previous_tab = ["prefix+p", "prefix+left"]
 next_tab = ["prefix+n", "prefix+right"]
+previous_workspace = "prefix+up"
+next_workspace = "prefix+down"
 move_tab_previous = "prefix+<" # same as tmux
 move_tab_next = "prefix+>"
+# same as tmux: % side by side, " stacked (herdr calls a side-by-side split vertical)
+split_vertical = "prefix+%"
+split_horizontal = 'prefix+"'
 
 [ui.toast]
 delivery = "herdr"
