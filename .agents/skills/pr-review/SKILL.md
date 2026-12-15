@@ -100,7 +100,7 @@ After approval:
 
 1. Re-fetch the targeted unresolved threads to detect new comments or changed state.
 2. Apply only approved **address** changes and approved fresh-review fixes. An approved **reject** requires no code change.
-3. Follow repository instructions and use documented workflows; in Lumora repositories use `just` recipes. If the target is a PR **stack** (more than one branch in a dependency chain) and implementing changes requires rebasing or force-pushing more than one of those branches, load `stack-maintenance` for the git mechanics — do not hand-roll `git rebase --onto` and manual conflict resolution across a stack.
+3. Follow the repository's documented workflows. In Lumora repositories, use `just` recipes and load the work-only `stack-maintenance` skill if the approved changes require rebasing or pushing multiple branches of a PR stack. In personal repositories, don't assume Lumora's `gh stack` workflow.
 4. Apply the `code-comments` skill to source comments/docstrings.
 5. Run focused validation and inspect the final diff for scope.
 6. Use normal repository authority rules for commit and push.

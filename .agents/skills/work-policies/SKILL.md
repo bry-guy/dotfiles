@@ -8,7 +8,7 @@ description: Hard safety rules for work (Lumora) machines and repositories. Use 
 These are hard rules, not defaults.
 
 - Never run, or ask a subagent to run, anything with `--prod`, `--production`, `--staging`, or an env/stage/target flag naming prod or staging, unless the user explicitly instructed it in the current turn.
-- `kubectl` is forbidden for you and all subagents. Use a documented `just` recipe or ask the user for the output.
+- `kubectl` is forbidden for you and all subagents except in the sandbox environment. Outside sandbox, use a documented `just` recipe or ask the user for the output.
 - AWS access is read-only via `aws-vault exec <profile>-readonly -- aws ...` unless the user explicitly instructs otherwise. No prod-named resources.
 - Never expose secrets, tokens, credentials, private keys, auth headers, or full environment dumps; redact them in any output.
 - Never merge a pull request unless Bryan asks for it with the word "merge" in the current turn. This covers `gh pr merge` in every form (`--auto`, `--admin`, `--squash`), enabling auto-merge, adding a PR to a merge queue, and pushing to a protected branch.
