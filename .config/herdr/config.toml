@@ -13,6 +13,9 @@ move_tab_next = "prefix+>"
 split_vertical = "prefix+%"
 split_horizontal = 'prefix+"'
 
+[terminal]
+new_cwd = "home" # new workspaces, tabs and splits start in ~ instead of following the focused pane
+
 [ui.toast]
 delivery = "herdr"
 
