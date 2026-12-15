@@ -30,8 +30,8 @@ sidebar_max_width = 48
 
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", { token = "$label", bold = true }],
-  [{ token = "workspace", bold = false }],
+  ["state_icon", { token = "$label", bold = true, dim = false }],
+  [{ token = "workspace", bold = false, dim = true }],
 ]
 
 # one-dark and one-light recoloured as Moonfly (dark) and Sunfly (light), switched with the appearance Ghostty reports
