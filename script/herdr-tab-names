@@ -24,7 +24,7 @@ def herdr(*args):
     return json.loads(out or "{}").get("result", {})
 
 
-def agent_name(pane):
+def agent_parts(pane):
     agent, title = pane.get("agent"), (pane.get("terminal_title_stripped") or "").strip()
     if not agent or not title or title == "Claude Code" or UUID.match(title):
         return None
@@ -32,8 +32,8 @@ def agent_name(pane):
         title = title.removeprefix("π - ")
         if cwd := pane.get("cwd"):
             title = title.removesuffix(f" - {os.path.basename(cwd)}")
-        return f"π:{title}"
-    return f"{'cc' if agent == 'claude' else agent}:{title}"
+        return "π", title
+    return ("cc" if agent == "claude" else agent), title
 
 
 last_labels = {}
@@ -42,10 +42,18 @@ last_labels = {}
 def sync():
     names = {}  # tab -> agent name; the focused agent wins when a tab has two, so they don't fight
     for pane in sorted(herdr("pane", "list").get("panes", []), key=lambda p: p.get("focused", False)):
-        if name := agent_name(pane):
+        if parts := agent_parts(pane):
+            prefix, session = parts
+            name = f"{prefix}:{session}"
             names[pane["tab_id"]] = name
             if last_labels.get(pane["pane_id"]) != name:
-                herdr("pane", "report-metadata", pane["pane_id"], "--source", "custom:tab-names", "--token", f"label={name}")
+                herdr(
+                    "pane", "report-metadata", pane["pane_id"],
+                    "--source", "custom:tab-names",
+                    "--token", f"label={name}",
+                    "--token", f"prefix={prefix}",
+                    "--token", f"session={session}",
+                )
                 last_labels[pane["pane_id"]] = name
     position = {}
     for tab in herdr("tab", "list").get("tabs", []):  # in tab-bar order

@@ -30,7 +30,7 @@ sidebar_max_width = 48
 
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", { token = "$label", bold = true, dim = false }],
+  ["state_icon", { token = "$prefix", bold = false, dim = true }, { token = "$session", fg = "#e0e0e0", bold = true, dim = false }],
   [{ token = "workspace", bold = false, dim = true }],
 ]
 
