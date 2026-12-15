@@ -36,11 +36,17 @@ def agent_name(pane):
     return f"{'cc' if agent == 'claude' else agent}:{title}"
 
 
+last_labels = {}
+
+
 def sync():
     names = {}  # tab -> agent name; the focused agent wins when a tab has two, so they don't fight
     for pane in sorted(herdr("pane", "list").get("panes", []), key=lambda p: p.get("focused", False)):
         if name := agent_name(pane):
             names[pane["tab_id"]] = name
+            if last_labels.get(pane["pane_id"]) != name:
+                herdr("pane", "report-metadata", pane["pane_id"], "--source", "custom:tab-names", "--token", f"label={name}")
+                last_labels[pane["pane_id"]] = name
     position = {}
     for tab in herdr("tab", "list").get("tabs", []):  # in tab-bar order
         position[tab["workspace_id"]] = n = position.get(tab["workspace_id"], 0) + 1
