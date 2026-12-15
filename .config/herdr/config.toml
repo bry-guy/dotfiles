@@ -79,7 +79,7 @@ peach = "#884200"
 
 # mem (github.com/bry-guy/mem): briefing and Ledger picker
 [[keys.command]]
-key = "prefix+alt+m"
+key = "prefix+m"
 type = "popup"
 command = "$HOME/.local/bin/mem ui"
 width = "90%"
