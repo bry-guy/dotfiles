@@ -9,7 +9,7 @@
       "WebFetch(domain:*.golang.org)",
       "WebFetch(domain:github.com)"
     ],
-    "defaultMode": "bypassPermissions"
+    "defaultMode": "auto"
   },
   "hooks": {
     "PreToolUse": [
@@ -105,6 +105,5 @@
   "inputNeededNotifEnabled": true,
   "agentPushNotifEnabled": true,
   "skipAutoPermissionPrompt": true,
-  "voiceEnabled": true,
-  "crossSessionInbound": "accept"
+  "voiceEnabled": true
 }
