@@ -353,11 +353,14 @@ if [[ -n $WORK ]]; then
 		. $HOME/.zsh_work
 fi
 
-# pi-sync (personal machines only)
+# pi-sync and mem (personal machines only)
 if [[ -z $WORK ]]; then
-	# The shared sync token lives in the Keychain (service pi-sync-token), never in this repo.
+	# Secrets live in the Keychain (pi-sync-token, openrouter-api-key), never in this repo.
 	export PI_SYNC_TOKEN=$(security find-generic-password -s pi-sync-token -a "$USER" -w 2>/dev/null)
 	export PI_SYNC_SERVER_URL=https://pi-sync.bry-guy.net
+	export OPENROUTER_API_KEY=$(security find-generic-password -s openrouter-api-key -a "$USER" -w 2>/dev/null)
+	export MEM_AUTO_JUDGE=1
+	export MEM_RADAR=1
 fi
 
 # pi --session <id> from another folder offers to fork the session; its file path resumes it in place.
