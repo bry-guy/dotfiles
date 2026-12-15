@@ -167,6 +167,31 @@ Yadm selects `settings.json##class.work` on work machines (no Antigravity bridge
 The Pi settings alternates go through a `pi-settings` git clean filter (`.pi/agent/.gitattributes`, configured by `yadm bootstrap`) that drops the keys Pi rewrites itself: `lastChangelogVersion`, `defaultProvider`, `defaultModel`, `defaultThinkingLevel`. They stay in the file locally but never show up in `yadm status` or commits.
 `~/.claude/settings.json` uses a `claude-settings` filter the same way for `model` and `effortLevel` (written by `/model` and `/effort`); Claude's defaults (Opus 5.5, low effort) are pinned through `ANTHROPIC_MODEL` and `CLAUDE_CODE_EFFORT_LEVEL` in its `env` block.
 
+### Pi and Claude DMs
+
+Both Pi profiles load the private [`bry-guy/dms`](https://github.com/bry-guy/dms) package. After `yadm pull --ff-only`, start Pi once to install it. Pi-to-Pi DMs (`/bridge-to`) work out of the box with Homebrew Python 3.11+; they don't need Claude or launchd.
+
+For Pi-to-Claude DMs on a Mac, first run the disposable native checks with the installed Claude Code executable. They use normal Claude startup authentication and network access, but do not ask the model to take a turn. Repeat them after Claude Code upgrades.
+
+```sh
+dms="$HOME/.pi/agent/git/github.com/bry-guy/dms"
+brew_bin="$(brew --prefix)/bin"
+"$brew_bin/python3" -B "$dms/tests/integration.py" --native --claude-bin "$brew_bin/claude" &&
+  "$brew_bin/python3" -B "$dms/tests/dm_queue.py" --native --claude-bin "$brew_bin/claude"
+```
+
+After both pass, quit Pi sessions using the broker and let it go idle. If replacing an existing DMs LaunchAgent, stop it first with `launchctl bootout "gui/$(id -u)/net.bryguy.dms"`; restarting a broker loses queued DMs. Only load the new agent once the socket is free:
+
+```sh
+agent="$HOME/Library/LaunchAgents/net.bryguy.dms.plist"
+test ! -e "/tmp/cc-socks-$(id -u)/bridge.sock" &&
+  mkdir -p "${agent%/*}" &&
+  install -m 644 "$HOME/.config/dms/net.bryguy.dms.plist" "$agent" &&
+  launchctl bootstrap "gui/$(id -u)" "$agent"
+```
+
+The installed agent starts the Pi-managed broker and derives its paths from `$HOME` and the current UID. The tracked template doesn't start anything just because you pulled yadm. Reopen Pi and use `cc:<name>` to reach Claude.
+
 ### herdr tab names
 
 herdr tabs are named like tmux windows (`command:repo`) and numbered by position (`2. cc:dx`, the tab prefix+2 switches to); these names always win over a name given by hand:
