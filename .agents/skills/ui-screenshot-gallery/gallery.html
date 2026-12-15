@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Change name · screenshot review</title>
+<style>
+  :root { --ink:#2b211c; --soft:#7a6256; --line:#e6ddd6; --bg:#f7f3ef; --card:#fff; --accent:#3f7db8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color:var(--ink); background:var(--bg); }
+  header, main { max-width:1200px; margin:0 auto; padding-inline:clamp(16px, 4vw, 40px); }
+  header { padding-top:24px; }
+  main { padding-block:8px 48px; }
+  h1 { font-size:26px; margin:8px 0 6px; }
+  header p { color:var(--soft); margin:0 0 12px; }
+  .back { color:var(--ink); font-size:13px; }
+  nav { display:flex; flex-wrap:wrap; gap:8px; }
+  nav a { text-decoration:none; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:6px; padding:4px 10px; font-size:13px; }
+  nav a:hover { border-color:var(--accent); }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; margin:12px 0; scroll-margin-top:16px; }
+  summary { cursor:pointer; padding:12px 16px; font-size:17px; font-weight:600; }
+  .body { padding:0 16px 16px; }
+  .body > p { margin:0 0 12px; }
+  .comparison { display:grid; grid-template-columns:minmax(0, 1fr); gap:8px; }
+  h2 { font-size:20px; margin:0; padding:14px 16px 6px; }
+  h3 { font-size:13px; margin:0; }
+  details { min-width:0; }
+  summary { color:var(--accent); padding:4px 0; font-size:14px; }
+  .comparison > div { min-width:0; }
+  figure { margin:8px 0 0; }
+  figure + figure { margin-top:16px; }
+  figure img { display:block; width:100%; border:1px solid var(--line); border-radius:8px; cursor:zoom-in; }
+  figcaption { color:var(--soft); font-size:13px; margin-top:6px; }
+  .note { background:#fbf4e8; border:1px solid #efdcbc; border-radius:6px; padding:8px 12px; font-size:14px; }
+</style>
+</head>
+<body>
+<header>
+  <a class="back" href="../index.html">← Screenshot index</a>
+  <h1>Change name</h1>
+  <p>Current screenshots are visible. Expand the history to compare earlier versions below. Select an image for full size.</p>
+  <p class="note">Capture context: identify the preview, data source and any differences between versions.</p>
+  <nav aria-label="Review sections"><a href="#control">Changed control</a></nav>
+</header>
+<main>
+  <section id="control">
+    <h2>Changed control</h2>
+    <div class="body">
+      <p>What changed for someone using this control?</p>
+      <div class="comparison">
+        <div>
+          <h3>Current</h3>
+          <figure><a href="control-v3.png"><img src="control-v3.png" alt="Current control in the selected state"></a><figcaption>What this version lets you do.</figcaption></figure>
+        </div>
+        <details>
+          <summary>Compare with previous versions</summary>
+          <figure><a href="control-v2.png"><img src="control-v2.png" alt="Previous control in the same state"></a><figcaption>Previous · v2 — what was different.</figcaption></figure>
+          <figure><a href="control-v1.png"><img src="control-v1.png" alt="Original control in the same state"></a><figcaption>Original · v1 — starting point.</figcaption></figure>
+        </details>
+      </div>
+    </div>
+  </section>
+</main>
+</body>
+</html>
