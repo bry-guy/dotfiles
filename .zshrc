@@ -6,8 +6,6 @@
 
 if [ -f "$HOME/.zsh_arch" ]; then
     source "$HOME/.zsh_arch"
-else
-    echo "Warning: ~/.zsh_arch not found. Please run ./script/setup."
 fi
 
 # ===============================
@@ -271,14 +269,15 @@ fi
 
 if [ -n "$(command -v gh)" ]; then
 		load-gh-token() {
-				if [ -n "${HOMEBREW_GITHUB_API_TOKEN:-}" ]; then
+				if [ -n "${GITHUB_TOKEN:-}" ] && [ -n "${HOMEBREW_GITHUB_API_TOKEN:-}" ]; then
 						return 0
 				fi
 
 				local gh_token
 				gh_token="$(gh auth token 2>/dev/null || true)"
 				if [ -n "$gh_token" ]; then
-						export HOMEBREW_GITHUB_API_TOKEN="$gh_token"
+						export GITHUB_TOKEN="${GITHUB_TOKEN:-$gh_token}"
+						export HOMEBREW_GITHUB_API_TOKEN="${HOMEBREW_GITHUB_API_TOKEN:-$gh_token}"
 						return 0
 				fi
 
@@ -355,11 +354,13 @@ fi
 
 # pi-sync and mem (personal machines only)
 if [[ -z $WORK ]]; then
-	# Secrets live in the Keychain (pi-sync-token, openrouter-api-key, gemini-api-key), never in this repo.
-	export PI_SYNC_TOKEN=$(security find-generic-password -s pi-sync-token -a "$USER" -w 2>/dev/null)
-	export PI_SYNC_SERVER_URL=https://pi-sync.bry-guy.net
-	export OPENROUTER_API_KEY=$(security find-generic-password -s openrouter-api-key -a "$USER" -w 2>/dev/null)
-	export GEMINI_API_KEY=$(security find-generic-password -s gemini-api-key -a "$USER" -w 2>/dev/null)
+	# Secrets live in macOS Keychain (pi-sync-token, openrouter-api-key, gemini-api-key), never in this repo.
+	if [[ "$(uname -s)" == Darwin ]]; then
+		export PI_SYNC_TOKEN=$(security find-generic-password -s pi-sync-token -a "$USER" -w 2>/dev/null)
+		export OPENROUTER_API_KEY=$(security find-generic-password -s openrouter-api-key -a "$USER" -w 2>/dev/null)
+		export GEMINI_API_KEY=$(security find-generic-password -s gemini-api-key -a "$USER" -w 2>/dev/null)
+	fi
+	export PI_SYNC_SERVER_URL="${PI_SYNC_SERVER_URL:-https://pi-sync.bry-guy.net}"
 	export MEM_AUTO_JUDGE=1
 	export MEM_RADAR=1
 fi

@@ -1,0 +1,6 @@
+# Work-only global CLIs (linked as 20-work.toml when yadm local.class=work).
+
+[tools]
+awscli = "latest"
+aws-vault = "latest"
+"github:sachaos/todoist" = "latest"

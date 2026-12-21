@@ -24,7 +24,7 @@ brew_bin() {
         return 0
     fi
 
-    for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
+    for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew; do
         if [ -x "$candidate" ]; then
             echo "$candidate"
             return 0

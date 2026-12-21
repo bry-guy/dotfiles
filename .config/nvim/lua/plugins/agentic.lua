@@ -56,7 +56,7 @@ local M = {
         name = "Pi ACP",
         command = "pi-acp",
         env = {
-          PI_ACP_PI_COMMAND = "/opt/homebrew/bin/pi",
+          PI_ACP_PI_COMMAND = vim.fn.exepath("pi") ~= "" and vim.fn.exepath("pi") or "pi",
         },
       },
     },

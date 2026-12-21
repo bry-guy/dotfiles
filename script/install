@@ -4,9 +4,10 @@ set -euo pipefail
 usage() {
     cat >&2 <<'EOF'
 Usage:
-  script/install profile <profile>
-  script/install manifest <manifest> [manifest ...]
-  script/install <fedora-env>
+  script/install mise
+  script/install profile <brew-profile>        (macOS)
+  script/install manifest <manifest> [...]     (macOS)
+  script/install fedora <env>                  (Fedora desktop extras)
 EOF
     exit 1
 }
@@ -15,6 +16,16 @@ EOF
 
 DOTFILES_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "$DOTFILES_DIR/.detect_os" ] && source "$DOTFILES_DIR/.detect_os"
+
+if [ "$1" = "mise" ]; then
+    if [ -z "${GITHUB_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
+        gh_token="$(gh auth token 2>/dev/null || true)"
+        if [ -n "$gh_token" ]; then
+            export GITHUB_TOKEN="$gh_token"
+        fi
+    fi
+    exec mise install --yes
+fi
 
 if [ -n "${OS_MAC:-}" ]; then
     case "$1" in
@@ -32,23 +43,14 @@ if [ -n "${OS_MAC:-}" ]; then
             ;;
     esac
 elif [ -n "${OS_LINUX:-}" ]; then
-    if [ -f /etc/fedora-release ]; then
-        [ "$#" -eq 1 ] || usage
-        exec "$DOTFILES_DIR/script/install-fedora" "$1"
-    fi
-
     case "$1" in
-        profile)
+        fedora)
             [ "$#" -eq 2 ] || usage
-            exec "$DOTFILES_DIR/script/brew-apply-profile" "$2"
-            ;;
-        manifest)
-            shift
-            [ "$#" -ge 1 ] || usage
-            exec "$DOTFILES_DIR/script/brew-apply-manifest" "$@"
+            exec "$DOTFILES_DIR/script/install-fedora" "$2"
             ;;
         *)
-            exec "$DOTFILES_DIR/script/brew-apply-manifest" "$@"
+            echo "Linux CLIs are managed via mise. Run: script/install mise (or mise install)" >&2
+            usage
             ;;
     esac
 else

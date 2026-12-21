@@ -1,9 +1,3 @@
-tap "aws/tap"
-brew "aws-vault"
-brew "awscli"
+# awscli and aws-vault live in ~/.config/mise/conf.d/20-work.toml##class.work.
+# kubectl, helm, kubectx, opentofu, and sops live in ~/.config/mise/config.toml.
 brew "flyway"
-brew "helm"
-brew "kubectx"
-brew "kubernetes-cli"
-brew "sops"
-cask "aws-vault-binary"

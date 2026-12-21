@@ -5,85 +5,98 @@ if [ -z "${DOTFILES_DIR:-}" ]; then
     DOTFILES_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 fi
 
+mkdir -p "$HOME/.local/bin"
+case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) export PATH="$HOME/.local/bin:$PATH" ;;
+esac
+
 # ===============================
-# Install brew
+# Minimal OS Base Packages
 # ===============================
 
-echo "INFO: Install linuxbrew on Linux."
-if [ -z "$(which brew)" ]; then
-        echo "INFO: Install brew."
+install_os_base() {
+    local sudo_cmd=""
+    if [ "$(id -u)" -ne 0 ]; then
+        if command -v sudo >/dev/null 2>&1 && (sudo -n true 2>/dev/null || [ -t 0 ]); then
+            sudo_cmd="sudo"
+        else
+            echo "INFO: No root/sudo available; skipping OS package install (assuming container/base image provides git, curl, zsh, tmux)."
+            return 0
+        fi
+    fi
 
-        /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-        eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+    if command -v apt-get >/dev/null 2>&1; then
+        echo "INFO: Installing minimal base packages via apt-get..."
+        $sudo_cmd apt-get update
+        $sudo_cmd apt-get install -y --no-install-recommends \
+            ca-certificates curl git openssh-client tar tmux tree unzip wget zsh
+    elif command -v dnf >/dev/null 2>&1; then
+        echo "INFO: Installing minimal base packages via dnf..."
+        $sudo_cmd dnf install -y \
+            ca-certificates curl git openssh-clients tar tmux tree unzip wget zsh
+    elif command -v yum >/dev/null 2>&1; then
+        echo "INFO: Installing minimal base packages via yum..."
+        $sudo_cmd yum install -y \
+            ca-certificates curl git openssh-clients tar tmux tree unzip wget zsh
+    else
+        echo "INFO: No supported Linux package manager (apt-get/dnf/yum) detected; skipping OS base install."
+    fi
+}
 
-        sudo apt update 
-        sudo apt install build-essential -y
+install_os_base
+
+# ===============================
+# Install mise (user-local, no root)
+# ===============================
+
+if ! command -v mise >/dev/null 2>&1; then
+    echo "INFO: Installing mise into $HOME/.local/bin..."
+    curl -fsSL https://mise.run | sh
 fi
 
-if [ -z "$(which gcc)" ]; then
-        echo "INFO: (brew) Install gcc."
+# ===============================
+# Install yadm (user-local single script, no root)
+# ===============================
 
-        brew install gcc
+if ! command -v yadm >/dev/null 2>&1; then
+    echo "INFO: Installing yadm 3.5.0 into $HOME/.local/bin/yadm..."
+    tmp_yadm="$(mktemp -d)"
+    curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$tmp_yadm/yadm.tar.gz" \
+        'https://github.com/yadm-dev/yadm/archive/refs/tags/3.5.0.tar.gz'
+    echo "2a15ed91238dd2f15db9905eb56702272c079ad9c37c505dfee69c6b5e9054b6  $tmp_yadm/yadm.tar.gz" | sha256sum -c -
+    tar -xzf "$tmp_yadm/yadm.tar.gz" -C "$tmp_yadm" yadm-3.5.0/yadm
+    install -m 0755 "$tmp_yadm/yadm-3.5.0/yadm" "$HOME/.local/bin/yadm"
+    rm -rf "$tmp_yadm"
 fi
 
 # ===============================
-# Homebrew Path Configuration
+# Install antidote (zsh plugin manager, no root)
 # ===============================
 
-echo "Configuring Homebrew path for linuxbrew."
-export HOMEBREW_PREFIX="/home/linuxbrew/.linuxbrew"
-export HOMEBREW_CELLAR="$HOMEBREW_PREFIX/Cellar"
+if [ ! -d "$HOME/.antidote" ]; then
+    echo "INFO: Cloning antidote into $HOME/.antidote..."
+    git clone --depth=1 https://github.com/mattmc3/antidote.git "$HOME/.antidote"
+fi
 
 # ===============================
-# Homebrew Environment Variables
+# Shell Environment
 # ===============================
 
 ARCH_FILE="$HOME/.zsh_arch"
-
-echo "Generating .zsh_arch based on system architecture..."
-cat > "$ARCH_FILE" <<EOL
-
-export HOMEBREW_PREFIX="$HOMEBREW_PREFIX"
-export HOMEBREW_CELLAR="$HOMEBREW_CELLAR"
-export PATH="$HOMEBREW_PREFIX/bin:$PATH"
+cat > "$ARCH_FILE" <<'EOL'
+case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) export PATH="$HOME/.local/bin:$PATH" ;;
+esac
 EOL
 
-echo ".zsh_arch successfully generated."
-
-# ===============================
-# Install Core Homebrew Dependencies
-# ===============================
-
-echo "Installing homebrew core deps..."
-"$DOTFILES_DIR/script/brew-apply-manifest" base.core
-
-echo "Successfully installed core packages."
-
-if [ -z "${CLOUD:-}" ]; then
-        # ===============================
-        # Install 1Password via brew
-        # ===============================
-        
-        echo "Installing homebrew 1pass deps..."
-        "$DOTFILES_DIR/script/brew-apply-manifest" auth.1password
-
-        echo "Successfully installed 1pass packages."
-
-        # ===============================
-        # Prompt to Login to 1Password and Enable SSH Agent
-        # ===============================
-
-        echo "Please log in to 1Password and enable the SSH Agent."
-        echo "1Password > Sign-in > Preferences > Developer"
-        read -p "After completing the above steps, press Enter to continue..."
-
-
-        # ===============================
-        # Link 1Password SSH Key
-        # ===============================
-
-        SSH_AUTH_SOCK="$HOME/.1password/agent.sock"
-else
-    echo "Installing cloud development manifests..."
-    "$DOTFILES_DIR/script/brew-apply-manifest" dev.common infra.common
+if command -v zsh >/dev/null 2>&1 && [ -t 0 ]; then
+    zsh_path="$(command -v zsh)"
+    if [ "${SHELL:-}" != "$zsh_path" ] && command -v chsh >/dev/null 2>&1; then
+        echo "INFO: Attempting to set default shell to $zsh_path..."
+        chsh -s "$zsh_path" || echo "INFO: Could not change login shell automatically; run 'chsh -s $zsh_path' manually if desired."
+    fi
 fi
+
+echo "Linux base setup complete."

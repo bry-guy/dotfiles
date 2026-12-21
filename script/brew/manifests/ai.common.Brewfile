@@ -1,6 +1,4 @@
-brew "ccusage"
-brew "herdr"
+# herdr, pi, and ccusage live in ~/.config/mise/config.toml.
 brew "llama.cpp"
-brew "pi-coding-agent"
 cask "claude-code"
 cask "codex"

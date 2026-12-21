@@ -21,18 +21,25 @@ if [ "$#" -gt 0 ]; then
 fi
 
 profiles=()
-if [ -d "$profile_dir" ]; then
-  while IFS= read -r name; do
-    profiles+=("$name")
-  done < <(find "$profile_dir" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; | sort)
-fi
+case "$(uname -s)" in
+  Darwin)
+    if [ -d "$profile_dir" ]; then
+      while IFS= read -r name; do
+        profiles+=("$name")
+      done < <(find "$profile_dir" -mindepth 1 -maxdepth 1 -type f -exec basename {} \; | sort)
+    fi
+    ;;
+  Linux)
+    profiles=("personal-linux" "work-linux")
+    ;;
+esac
 
 if [ "${#profiles[@]}" -eq 0 ]; then
-  echo "No brew profiles found under $profile_dir; running setup without a profile."
+  echo "No profiles found for $(uname -s); running setup without a profile."
   exec "$setup_script"
 fi
 
-echo "Available brew profiles:"
+echo "Available profiles:"
 for i in "${!profiles[@]}"; do
   printf '  %d) %s\n' "$((i + 1))" "${profiles[$i]}"
 done

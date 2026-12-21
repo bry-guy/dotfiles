@@ -3,35 +3,47 @@ set -euo pipefail
 
 usage() {
     cat >&2 <<'EOF'
-Usage: ~/script/setup [brew-profile]
+Usage: ~/script/setup [profile]
+
+macOS profiles:
+  personal-macos
+  work-macos
+
+Linux profiles (Ubuntu, Debian, Amazon Linux, Fedora, containers):
+  personal-linux
+  work-linux
 
 Examples:
   ~/script/setup
   ~/script/setup personal-macos
   ~/script/setup work-macos
+  ~/script/setup personal-linux
+  ~/script/setup work-linux
 EOF
     exit 1
 }
 
 [ "$#" -le 1 ] || usage
-BREW_PROFILE="${1:-}"
+PROFILE="${1:-}"
 
 post_setup_checklist() {
-    cat <<EOF
+    if [ -n "${OS_MAC:-}" ]; then
+        cat <<EOF
 
-Post-setup checklist
-====================
+Post-setup checklist (macOS)
+============================
 
 Automated setup is done. The following items are still worth checking manually:
 
-1. Run a final package audit
-   ~/script/brew-audit${BREW_PROFILE:+ $BREW_PROFILE}
+1. Verify global CLIs and Homebrew packages
+   mise ls
+   ~/script/brew-audit${PROFILE:+ $PROFILE}
 
 2. Confirm 1Password setup
    - Sign in to 1Password
    - Enable the 1Password SSH agent
    - For personal machines: run '~/script/identity-apply personal' if needed
-   - For work machines: defer '~/script/identity-apply work' until work identity details are finalized
+   - For work machines: run '~/script/identity-apply work' once work identity details are ready
 
 3. Review macOS appearance and shell integration
    - Open a fresh terminal and confirm shell config loads as expected
@@ -49,6 +61,26 @@ Automated setup is done. The following items are still worth checking manually:
    - Any app-specific background item approvals
 
 EOF
+    else
+        cat <<EOF
+
+Post-setup checklist (Linux)
+============================
+
+Automated setup is done. Next checks:
+
+1. Open a fresh zsh shell and verify global CLIs
+   mise ls
+
+2. Confirm yadm class and alternates (personal vs work)
+   yadm config local.class
+   ls -la ~/.config/mise/conf.d
+
+3. If GitHub rate limits slowed mise install, export GITHUB_TOKEN (or run 'gh auth login') and rerun:
+   mise install
+
+EOF
+    fi
 }
 
 mkdir -p "$HOME/log"
@@ -67,24 +99,40 @@ DOTFILES_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "$DOTFILES_DIR/.detect_arch" ] && source "$DOTFILES_DIR/.detect_arch"
 [ -f "$DOTFILES_DIR/.detect_cloud" ] && source "$DOTFILES_DIR/.detect_cloud"
 
-if [ -n "$BREW_PROFILE" ]; then
-    if [ ! -f "$DOTFILES_DIR/script/brew/profiles/$BREW_PROFILE" ]; then
-        echo "Unknown brew profile: $BREW_PROFILE" >&2
-        usage
-    fi
+PROFILE_CLASS=""
+if [ -n "$PROFILE" ]; then
+    case "$PROFILE" in
+        personal-macos|work-macos)
+            if [ -z "${OS_MAC:-}" ]; then
+                echo "Profile '$PROFILE' is only supported on macOS." >&2
+                usage
+            fi
+            if [ ! -f "$DOTFILES_DIR/script/brew/profiles/$PROFILE" ]; then
+                echo "Unknown brew profile: $PROFILE" >&2
+                usage
+            fi
+            PROFILE_CLASS="${PROFILE%-macos}"
+            ;;
+        personal-linux|work-linux)
+            if [ -z "${OS_LINUX:-}" ]; then
+                echo "Profile '$PROFILE' is only supported on Linux." >&2
+                usage
+            fi
+            PROFILE_CLASS="${PROFILE%-linux}"
+            ;;
+        *)
+            echo "Unknown profile: $PROFILE" >&2
+            usage
+            ;;
+    esac
 fi
 
 if [ -n "${OS_MAC:-}" ]; then
     echo "Detected macOS. Using macOS setup."
     source "$DOTFILES_DIR/script/setup-macos"
 elif [ -n "${OS_LINUX:-}" ]; then
-    if [ -f /etc/fedora-release ]; then
-        echo "Detected Fedora: $(cat /etc/fedora-release)"
-        source "$DOTFILES_DIR/script/setup-fedora"
-    else
-        echo "Detected Linux (non-Fedora). Using generic Linux setup with Linuxbrew."
-        source "$DOTFILES_DIR/script/setup-linux"
-    fi
+    echo "Detected Linux. Using distro-agnostic Linux setup (minimal OS base + mise)."
+    source "$DOTFILES_DIR/script/setup-linux"
 else
     echo "Unsupported operating system."
     exit 1
@@ -95,6 +143,24 @@ fi
 # ===============================
 
 echo "Using tracked home-layout dotfiles from $DOTFILES_DIR."
+
+# ===============================
+# Select yadm class and refresh alternates
+# ===============================
+
+if [ -n "$PROFILE_CLASS" ]; then
+    mkdir -p "$HOME/.config/dotfiles"
+    if [ ! -f "$HOME/.config/dotfiles/identity-profile" ]; then
+        printf '%s\n' "$PROFILE_CLASS" > "$HOME/.config/dotfiles/identity-profile"
+    fi
+    if command -v yadm >/dev/null 2>&1 && yadm rev-parse --git-dir >/dev/null 2>&1; then
+        echo "Setting yadm local.class='$PROFILE_CLASS' and refreshing alternates..."
+        yadm config local.class "$PROFILE_CLASS"
+        yadm alt
+    fi
+elif command -v yadm >/dev/null 2>&1 && yadm rev-parse --git-dir >/dev/null 2>&1; then
+    yadm alt
+fi
 
 # ===============================
 # Accept SSH Fingerprints
@@ -111,32 +177,52 @@ mkdir -p "$HOME/.ssh"
 for host in "${ssh_hosts[@]}"; do
     if ! ssh-keygen -F "$host" >/dev/null; then
         echo "Adding $host to ~/.ssh/known_hosts..."
-        ssh-keyscan -H "$host" >> "$HOME/.ssh/known_hosts"
+        ssh-keyscan -H "$host" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
         echo "Added $host to ~/.ssh/known_hosts."
     else
         echo "$host is already in ~/.ssh/known_hosts. Skipping."
     fi
 done
 
-if [ -n "$BREW_PROFILE" ]; then
-        echo "Persisting brew profile '$BREW_PROFILE'..."
-        mkdir -p "$HOME/.config/dotfiles"
-        printf '%s\n' "$BREW_PROFILE" > "$HOME/.config/dotfiles/brew-profile"
+# ===============================
+# Apply macOS Brew profile
+# ===============================
 
-        echo "Applying brew profile '$BREW_PROFILE'..."
-        "$DOTFILES_DIR/script/brew-apply-profile" "$BREW_PROFILE"
+if [ -n "${OS_MAC:-}" ] && [ -n "$PROFILE" ]; then
+    echo "Persisting brew profile '$PROFILE'..."
+    mkdir -p "$HOME/.config/dotfiles"
+    printf '%s\n' "$PROFILE" > "$HOME/.config/dotfiles/brew-profile"
 
-        if [ -n "${OS_MAC:-}" ] && command -v dark-notify >/dev/null 2>&1 && [ -f "$HOME/Library/LaunchAgents/net.bryguy.theme-sync.plist" ]; then
-            echo "Enabling automatic theme sync launch agent..."
-            "$DOTFILES_DIR/script/theme-sync-enable"
+    echo "Applying brew profile '$PROFILE'..."
+    "$DOTFILES_DIR/script/brew-apply-profile" "$PROFILE"
+
+    if command -v dark-notify >/dev/null 2>&1 && [ -f "$HOME/Library/LaunchAgents/net.bryguy.theme-sync.plist" ]; then
+        echo "Enabling automatic theme sync launch agent..."
+        "$DOTFILES_DIR/script/theme-sync-enable"
+    fi
+fi
+
+# ===============================
+# Install global CLIs via mise
+# ===============================
+
+if command -v mise >/dev/null 2>&1; then
+    if [ -z "${GITHUB_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
+        gh_token="$(gh auth token 2>/dev/null || true)"
+        if [ -n "$gh_token" ]; then
+            export GITHUB_TOKEN="$gh_token"
         fi
-elif [ -n "${CLOUD:-}" ]; then
-        # ===============================
-        # Install Cloud Deps
-        # ===============================
-        
-        echo "Installing cloud development manifests..."
-        "$DOTFILES_DIR/script/brew-apply-manifest" dev.common infra.common
+    fi
+
+    if [ -z "${GITHUB_TOKEN:-}" ]; then
+        echo "INFO: GITHUB_TOKEN is not set; cold installs of github:/aqua: tools may hit GitHub's 60 req/hr limit."
+    fi
+
+    echo "Installing global CLIs via mise..."
+    mise trust --yes "$HOME/.config/mise/config.toml" 2>/dev/null || true
+    mise install --yes
+else
+    echo "Warning: mise is not on PATH; skipping global CLI install." >&2
 fi
 
 # ===============================

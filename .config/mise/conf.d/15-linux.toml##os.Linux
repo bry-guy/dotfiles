@@ -1,0 +1,5 @@
+# Linux-only global CLIs (linked as 15-linux.toml on Linux via yadm alt).
+# Upstream eza publishes prebuilt binaries for Linux only; macOS installs eza via Homebrew.
+
+[tools]
+"aqua:eza-community/eza" = "latest"

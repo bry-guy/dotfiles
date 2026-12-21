@@ -9,7 +9,7 @@
   <array>
     <string>/bin/bash</string>
     <string>-c</string>
-    <string>mkdir -p "$HOME/log"; exec "$HOME/script/theme-watch" &gt;&gt;"$HOME/log/theme-sync.log" 2&gt;&gt;"$HOME/log/theme-sync.err.log"</string>
+    <string>export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"; mkdir -p "$HOME/log"; exec "$HOME/script/theme-watch" &gt;&gt;"$HOME/log/theme-sync.log" 2&gt;&gt;"$HOME/log/theme-sync.err.log"</string>
   </array>
 
   <key>EnvironmentVariables</key>

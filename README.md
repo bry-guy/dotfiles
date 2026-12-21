@@ -2,12 +2,13 @@
 
 This repo manages my machine setup with:
 - `yadm` for tracked dotfiles in `$HOME`
-- `brew` for machine-global packages and apps
+- `mise` for cross-platform global CLIs (macOS + Linux) and project-local toolchains
+- `brew` (macOS) for OS/shell primitives, native libraries, services, and GUI apps/casks
 - `1Password` for secrets, SSH, and identity material
 
 A machine should be reproducible, composable, and scoped to a domain like `personal` or `work`.
 
-> Today, dotfiles is heavily configured around macOS. In the future, linux distributions and other OSes may see more functionality contributed.
+> macOS and Linux (Ubuntu, Debian, Amazon Linux, Fedora, and non-root containers such as `pi-web` workers) share the same `yadm` + `mise` CLI stack. Linux does not use Linuxbrew.
 
 ## Important model
 
@@ -36,30 +37,35 @@ yadm clone git@github.com:bry-guy/dotfiles.git
 yadm bootstrap personal-macos
 ```
 
-Or for a work-scoped machine:
+Or for a work-scoped macOS machine:
 
 ```sh
 yadm bootstrap work-macos
 ```
 
+On a fresh Linux machine (Ubuntu, Debian, Amazon Linux, Fedora, or non-root container):
+
+```sh
+# Install yadm (or download single-file yadm into ~/.local/bin/yadm)
+yadm clone https://github.com/bry-guy/dotfiles.git
+yadm bootstrap personal-linux   # or: yadm bootstrap work-linux
+```
+
 `yadm bootstrap` is a thin wrapper around `~/script/setup`, so the explicit form below also works:
 
 ```sh
-~/script/setup personal-macos
+~/script/setup personal-macos   # macOS
+~/script/setup work-linux       # Linux
 ```
 
-Running `~/script/setup [brew-profile]` currently does the following:
-- installs Homebrew if needed
-- installs baseline Brew manifests
-- installs 1Password dependencies where appropriate
-- persists the selected Brew profile to `~/.config/dotfiles/brew-profile`
-- applies the selected Brew profile if one was provided
-- on macOS, enables the tracked `launchd` agent for automatic terminal theme sync when `dark-notify` is installed
-- bootstraps SSH known_hosts for common remotes
+Running `~/script/setup [profile]` does the following:
+- **macOS (`personal-macos`, `work-macos`):** installs Homebrew if needed, installs baseline and role Brew manifests (OS primitives, native libraries, services, GUI apps/casks), persists `~/.config/dotfiles/brew-profile`, enables `theme-sync` when `dark-notify` is installed, refreshes `yadm` alternates for the profile class, and runs `mise install` for shared global CLIs
+- **Linux (`personal-linux`, `work-linux`):** installs a minimal distro package base (`apt-get`/`dnf`/`yum` when root/sudo is available; skipped in non-root containers), installs user-local `mise`, `yadm`, and `antidote` (no Linuxbrew, no root required), sets `yadm local.class` and refreshes alternates (`~/.config/mise/conf.d/`), and runs `mise install`
+- bootstraps SSH `known_hosts` for `github.com`
 
-Running `~/script/setup` without a profile still performs the baseline bootstrap only.
+Running `~/script/setup` without a profile performs the OS baseline setup and `mise install` without selecting a role profile.
 
-After that, Homebrew package state is managed through the manifest/profile system below.
+> Tip: On a cold machine, export `GITHUB_TOKEN` (or run `gh auth login` / `load-gh-token` in zsh) before `mise install` / `mise upgrade` to avoid GitHub's 60 req/hr unauthenticated API limit.
 
 ## Brew manifests and profiles
 
@@ -132,7 +138,7 @@ If no profile is selected, `~/script/setup` still performs the baseline bootstra
 - `apps.personal`
 - `apps.work`
 
-`ai.common` currently includes shared AI/dev tooling such as `ccusage`, `claude-code`, `codex`, `herdr`, `llama.cpp`, and `pi-coding-agent`.
+`ai.common` currently includes macOS-native AI tooling (`llama.cpp`, `claude-code`, `codex`); cross-platform AI CLIs (`herdr`, `pi`, `ccusage`, `skills`) are managed globally by `mise`.
 
 `fonts.coding` provides a shared set of legible coding fonts with intermediate weights, including SF Mono, Google Sans Code, JetBrains Mono, Iosevka Term, Maple Mono, Monaspace, Recursive Mono, Caskaydia Cove, Commit Mono, and Atkinson Hyperlegible Mono.
 
@@ -313,18 +319,22 @@ The intended workflow is:
 
 ## Package ownership
 
-### Brew owns
-- machine-global CLI tools
-- GUI apps
-- workstation utilities
-- machine-level infra / AI / virtualization tools
+### mise owns (macOS + Linux)
+- cross-platform self-contained global CLIs in `~/.config/mise/config.toml` (e.g. `neovim`, `ripgrep`, `fd`, `fzf`, `gh`, `jq`, `yq`, `xq`, `just`, `jj`, `uv`, `direnv`, `age`, `sops`, `opentofu`, `kubectl`, `helm`, `kubectx`, `duckdb`, `glow`, `hugo`, `marp-cli`, `pandoc`, `tree-sitter`, `herdr`, `pi`, `ccusage`, `skills`, `node`)
+- OS- and role-scoped global CLIs via `yadm` alternates under `~/.config/mise/conf.d/`:
+  - `15-linux.toml##os.Linux` (`eza`, since upstream publishes Linux binaries only)
+  - `20-work.toml##class.work` (`awscli`, `aws-vault`, `todoist`)
+- project-local tooling and versioned runtimes in repo `mise.toml` files (which override global versions automatically)
 
-### mise owns
-- project-local tooling
-- versioned project runtimes
-- repo-specific development toolchains
+Upgrade global CLIs on any OS with `mise upgrade` (or pin a single tool version in `~/.config/mise/config.toml` when needed). Temporary machine-local exceptions can live in untracked `~/.config/mise/conf.d/99-local.toml` or `~/.mise.local.toml`.
 
-Global `mise` usage is intentionally minimized in favor of Brew for machine-global tools. Temporary machine-local exceptions may live in untracked `~/.mise.local.toml` when a tool is WIP or does not have an appropriate Brew formula yet; prefer moving those tools to Brew once practical.
+### Brew owns (macOS only)
+- OS/shell primitives and package managers (`antidote`, `bash-completion`, `coreutils`, `curl`, `eza`, `mas`, `mise`, `parallel`, `tmate`, `tmux`, `tree`, `watch`, `wget`, `yadm`)
+- native C libraries, database services, and compile helpers (`imagemagick`, `libpq`, `pgcli`, `postgresql@16`, `ruby-build`, `llama.cpp`, `ollama`, `ansible`, `flyway`)
+- GUI apps, fonts, and macOS desktop utilities/casks
+
+### Distro package manager owns (Linux only)
+- minimal OS base (`ca-certificates`, `curl`, `git`, `openssh-client`, `tar`, `tmux`, `tree`, `unzip`, `wget`, `zsh`) when root/sudo is available; non-root containers rely on the base image plus user-local `mise` + `yadm` + `antidote`
 
 ## Identity selection
 

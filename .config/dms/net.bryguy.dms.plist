@@ -13,7 +13,7 @@
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>exec python3 -I -S "$HOME/.pi/agent/git/github.com/bry-guy/dms/broker.py" --native --socket-dir "/tmp/cc-socks-$(/usr/bin/id -u)"</string>
+    <string>export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"; exec python3 -I -S "$HOME/.pi/agent/git/github.com/bry-guy/dms/broker.py" --native --socket-dir "/tmp/cc-socks-$(/usr/bin/id -u)"</string>
   </array>
   <key>KeepAlive</key>
   <true/>
