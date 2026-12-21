@@ -1,0 +1,386 @@
+#!/usr/bin/env node
+// Interactive Herdr session launcher that separates sandboxed OpenShell roles,
+// pi-project workspaces, and unsandboxed host shells cleanly.
+// Uses a full-frame alt-screen renderer (without synchronized output ?2026h)
+// so typing never tears frames in Herdr 0.9.5 popups (herdrdev/herdr#2968).
+// Bound to prefix+o in ~/.config/herdr/config.toml (can also be run directly as `herdr-open`).
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const HOME = homedir();
+const PROJECTS_DIR = process.env.PI_PROJECTS_DIR || join(HOME, ".pi", "agent", "pi-projects");
+const HERDR_OK = process.env.HERDR_ENV === "1";
+const WRIT_BIN = existsSync(join(HOME, ".local", "bin", "writ")) ? join(HOME, ".local", "bin", "writ") : "writ";
+
+function loadItems() {
+  const items = [];
+
+  // 1. Sandboxed OpenShell roles (restricted — not host admin)
+  try {
+    const out = execFileSync(WRIT_BIN, ["list", "--tsv"], {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    for (const line of out.split("\n")) {
+      if (!line.trim()) continue;
+      const [proj, role, status, , detail] = line.split("\t");
+      if (!proj || status !== "mac-ready") continue;
+      items.push({
+        kind: "role",
+        icon: "🔒",
+        badge: "role",
+        color: "\x1b[32m",
+        target: proj,
+        arg: role,
+        col1: proj,
+        col2: role,
+        meta: `openshell sandbox · ${detail}`,
+        search: `role openshell ${proj} ${role} ${detail}`.toLowerCase(),
+      });
+    }
+  } catch {}
+
+  // 2. Pi projects (married Herdr workspace; host orchestrator)
+  if (existsSync(PROJECTS_DIR)) {
+    for (const name of readdirSync(PROJECTS_DIR).sort()) {
+      const pj = join(PROJECTS_DIR, name, "project.json");
+      if (!existsSync(pj)) continue;
+      let state = "active";
+      try {
+        state = JSON.parse(readFileSync(pj, "utf8")).state || "active";
+      } catch {}
+      if (state === "archived") continue;
+      items.push({
+        kind: "project",
+        icon: "📁",
+        badge: "project",
+        color: "\x1b[34m",
+        target: name,
+        arg: join(PROJECTS_DIR, name),
+        col1: name,
+        col2: `pi-projects/${name}`,
+        meta: "host orchestrator · delegates to openshell roles",
+        search: `project ${name} pi-projects/${name}`.toLowerCase(),
+      });
+    }
+  }
+
+  // 3. Host admin shells (~ and ~/dev/*)
+  items.push({
+    kind: "admin",
+    icon: "⚡",
+    badge: "admin",
+    color: "\x1b[33m",
+    target: "brain",
+    arg: HOME,
+    col1: "brain",
+    col2: "~",
+    meta: "host shell · gh / kubectl / 1password",
+    search: "admin brain home host ~".toLowerCase(),
+  });
+
+  const devDir = join(HOME, "dev");
+  if (existsSync(devDir)) {
+    for (const repo of readdirSync(devDir).sort()) {
+      const full = join(devDir, repo);
+      if (!existsSync(join(full, ".git"))) continue;
+      items.push({
+        kind: "admin",
+        icon: "⚡",
+        badge: "admin",
+        color: "\x1b[33m",
+        target: "brain",
+        arg: full,
+        col1: `dev/${repo}`,
+        col2: `~/dev/${repo}`,
+        meta: "host checkout in ~/dev",
+        search: `admin dev/${repo} ~/dev/${repo} ${repo}`.toLowerCase(),
+      });
+    }
+  }
+
+  return items;
+}
+
+function padRight(str, width) {
+  const s = truncateText(str, width);
+  return s.length >= width ? s : s + " ".repeat(width - s.length);
+}
+
+function fuzzyMatch(query, haystack) {
+  if (!query.trim()) return true;
+  const tokens = query.trim().toLowerCase().split(/\s+/);
+  for (const tok of tokens) {
+    if (haystack.includes(tok)) continue;
+    let hi = 0;
+    let ok = true;
+    for (let i = 0; i < tok.length; i++) {
+      const found = haystack.indexOf(tok[i], hi);
+      if (found < 0) {
+        ok = false;
+        break;
+      }
+      hi = found + 1;
+    }
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function truncateText(text, maxCols) {
+  if (maxCols <= 0) return "";
+  if (text.length <= maxCols) return text;
+  if (maxCols === 1) return "…";
+  return `${text.slice(0, maxCols - 1)}…`;
+}
+
+function herdrJson(args) {
+  const out = execFileSync("herdr", args, { encoding: "utf8", timeout: 3000 });
+  return JSON.parse(out || "{}")?.result;
+}
+
+function openOrFocusWs(label, cwd, openNewTab) {
+  if (!HERDR_OK) {
+    console.log(`Run inside Herdr (or cd ${cwd}).`);
+    return;
+  }
+  const workspaces = herdrJson(["workspace", "list"])?.workspaces || [];
+  const wsId = workspaces.find((w) => w.label === label)?.workspace_id;
+  if (!wsId) {
+    herdrJson(["workspace", "create", "--cwd", cwd, "--label", label, "--focus"]);
+  } else {
+    herdrJson(["workspace", "focus", wsId]);
+    if (openNewTab) {
+      herdrJson(["tab", "create", "--workspace", wsId, "--cwd", cwd, "--focus"]);
+    }
+  }
+}
+
+function launchSelection(item) {
+  if (item.kind === "role") {
+    const args = ["run", item.target, item.arg, "--tab"];
+    if (process.env.AGENT_GRANTS_LOCAL === "1") args.push("--local");
+    spawnSync(WRIT_BIN, args, { stdio: "inherit" });
+    return;
+  }
+  if (item.kind === "project") {
+    openOrFocusWs(item.target, item.arg, false);
+    return;
+  }
+  openOrFocusWs("brain", item.arg, item.arg !== HOME);
+}
+
+const items = loadItems();
+
+if (process.argv.includes("--dump")) {
+  for (const it of items) {
+    console.log(`${it.icon} ${padRight(it.badge, 7)} ${padRight(it.col1, 20)} ${padRight(it.col2, 30)} (${it.meta})`);
+  }
+  process.exit(0);
+}
+
+if (!process.stdin.isTTY || !process.stdout.isTTY) {
+  console.error("herdr-open requires an interactive terminal.");
+  process.exit(1);
+}
+
+let query = "";
+let selected = 0;
+let scroll = 0;
+let filtered = items;
+let escBuf = "";
+let escTimer = null;
+
+function refilter() {
+  filtered = items.filter((it) => fuzzyMatch(query, it.search));
+  if (selected >= filtered.length) selected = Math.max(0, filtered.length - 1);
+  if (selected < 0) selected = 0;
+  scroll = 0;
+}
+
+function render() {
+  const cols = Math.max(40, process.stdout.columns || 100);
+  const rows = Math.max(8, process.stdout.rows || 24);
+  const innerCols = cols - 2;
+  const listHeight = Math.max(1, rows - 4);
+
+  if (selected < scroll) scroll = selected;
+  if (selected >= scroll + listHeight) scroll = selected - listHeight + 1;
+
+  const lines = [];
+  // Row 1: prompt
+  const promptPrefix = "open > ";
+  const visibleQuery = truncateText(query, Math.max(1, innerCols - promptPrefix.length - 1));
+  lines.push(` \x1b[1;36m${promptPrefix}\x1b[0m\x1b[1m${visibleQuery}\x1b[0m`);
+
+  // Row 2: count + divider
+  const countStr = `${filtered.length}/${items.length}`;
+  const sepLen = Math.max(0, innerCols - countStr.length - 2);
+  lines.push(` \x1b[2m${countStr} ${"─".repeat(sepLen)}\x1b[0m`);
+
+  // Row 3: legend
+  const legend = truncateText(
+    "🔒 role = openshell sandbox  ·  📁 project = host orchestrator  ·  ⚡ admin = host (~ or ~/dev)",
+    innerCols - 6, // 3 width-2 icons add +3 display columns over JS string length
+  );
+  lines.push(` \x1b[2m${legend}\x1b[0m`);
+
+  // Rows 4..(rows-1): item list
+  const visible = filtered.slice(scroll, scroll + listHeight);
+  for (let i = 0; i < listHeight; i++) {
+    const it = visible[i];
+    if (!it) {
+      lines.push("");
+      continue;
+    }
+    const idx = scroll + i;
+    const active = idx === selected;
+    const prefix = active ? "\x1b[1;35m▸\x1b[0m" : " ";
+    const bg = active ? "\x1b[7m" : "";
+    const reset = "\x1b[0m";
+
+    const badgeText = padRight(it.badge, 7);
+    const col1Text = padRight(it.col1, 20);
+    const col2Text = padRight(it.col2, 30);
+    const restText = `(${it.meta})`;
+    // Display columns: 1(prefix) + 1(space) + 2(icon) + 1(space) + 7(badge) + 2 + 20 + 2 + 30 + 2 = 68 before meta
+    const bodyPlain = `${badgeText}  ${col1Text}  ${col2Text}  ${restText}`;
+    const maxBodyCols = Math.max(10, innerCols - 5); // leave room for " ▸ 🔒 " (5 display cols)
+    const clippedBody = truncateText(bodyPlain, maxBodyCols);
+    const padTail = active ? " ".repeat(Math.max(0, maxBodyCols - clippedBody.length)) : "";
+
+    if (active) {
+      lines.push(` ${prefix} ${bg}${it.icon} ${clippedBody}${padTail}${reset}`);
+    } else {
+      const badgePart = clippedBody.slice(0, 7);
+      const restPart = clippedBody.slice(7);
+      const metaStart = restPart.indexOf("(");
+      if (metaStart >= 0) {
+        const mainPart = restPart.slice(0, metaStart);
+        const dimPart = restPart.slice(metaStart);
+        lines.push(` ${prefix} ${it.icon} ${it.color}${badgePart}\x1b[0m${mainPart}\x1b[2m${dimPart}\x1b[0m`);
+      } else {
+        lines.push(` ${prefix} ${it.icon} ${it.color}${badgePart}\x1b[0m${restPart}`);
+      }
+    }
+  }
+
+  // Last row: subtle key hint
+  const hint = truncateText("enter open  ·  ↑↓ move  ·  esc cancel", innerCols);
+  lines.push(` \x1b[2m${hint}\x1b[0m`);
+
+  // Write the complete frame in one atomic write without synchronized output (?2026h).
+  let frame = "\x1b[?25l";
+  for (let r = 0; r < rows; r++) {
+    frame += `\x1b[${r + 1};1H\x1b[2K${lines[r] ?? ""}`;
+  }
+  const cursorCol = Math.min(cols, 2 + promptPrefix.length + visibleQuery.length);
+  frame += `\x1b[1;${cursorCol}H\x1b[?25h`;
+  process.stdout.write(frame);
+}
+
+let closed = false;
+function cleanup() {
+  if (closed) return;
+  closed = true;
+  if (escTimer) clearTimeout(escTimer);
+  try { process.stdin.setRawMode(false); } catch {}
+  process.stdin.pause();
+  process.stdout.write("\x1b[?25h\x1b[?1049l");
+}
+
+function exitCancel() {
+  cleanup();
+  process.exit(0);
+}
+
+function accept() {
+  const chosen = filtered[selected];
+  cleanup();
+  if (chosen) launchSelection(chosen);
+  process.exit(0);
+}
+
+function move(delta) {
+  if (!filtered.length) return;
+  selected = Math.max(0, Math.min(filtered.length - 1, selected + delta));
+  render();
+}
+
+function handleEscapeSequence(seq) {
+  if (seq === "\x1b[A" || seq === "\x1bOA") move(-1);
+  else if (seq === "\x1b[B" || seq === "\x1bOB") move(1);
+  else if (seq === "\x1b[5~") move(-10);
+  else if (seq === "\x1b[6~") move(10);
+  else if (seq === "\x1b[H" || seq === "\x1bOH") { selected = 0; render(); }
+  else if (seq === "\x1b[F" || seq === "\x1bOF") { selected = Math.max(0, filtered.length - 1); render(); }
+}
+
+function onInput(chunk) {
+  const str = chunk.toString("utf8");
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (escBuf) {
+      escBuf += ch;
+      if (escBuf.length === 2 && (ch === "[" || ch === "O")) continue;
+      if (escBuf.startsWith("\x1b[") && /[0-9;]/.test(ch)) continue;
+      if (escTimer) { clearTimeout(escTimer); escTimer = null; }
+      const seq = escBuf;
+      escBuf = "";
+      handleEscapeSequence(seq);
+      continue;
+    }
+
+    if (ch === "\x1b") {
+      escBuf = "\x1b";
+      if (escTimer) clearTimeout(escTimer);
+      escTimer = setTimeout(() => {
+        if (escBuf === "\x1b") exitCancel();
+        escBuf = "";
+      }, 30);
+      continue;
+    }
+
+    if (ch === "\x03") exitCancel(); // Ctrl+C
+    else if (ch === "\r" || ch === "\n") accept();
+    else if (ch === "\x7f" || ch === "\x08") {
+      if (query.length) {
+        query = query.slice(0, -1);
+        refilter();
+        render();
+      }
+    } else if (ch === "\x15") { // Ctrl+U
+      if (query.length) {
+        query = "";
+        refilter();
+        render();
+      }
+    } else if (ch === "\x17") { // Ctrl+W
+      if (query.length) {
+        query = query.replace(/\s*\S+\s*$/, "");
+        refilter();
+        render();
+      }
+    } else if (ch === "\x0e") move(1);  // Ctrl+N
+    else if (ch === "\x10") move(-1);   // Ctrl+P
+    else if (ch === "\x0c") render();   // Ctrl+L
+    else if (ch >= " ") {
+      query += ch;
+      refilter();
+      render();
+    }
+  }
+}
+
+process.stdout.write("\x1b[?1049h");
+process.stdin.setRawMode(true);
+process.stdin.resume();
+process.stdin.on("data", onInput);
+process.stdout.on("resize", render);
+process.on("SIGINT", exitCancel);
+process.on("SIGTERM", exitCancel);
+
+render();

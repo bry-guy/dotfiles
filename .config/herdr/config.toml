@@ -30,7 +30,7 @@ sidebar_max_width = 48
 
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", { token = "$prefix", bold = false, dim = false }, { token = "$session", bold = true, dim = false }], # no fg: an inline fg is one hex for both themes
+  ["state_icon", { token = "$trust", bold = false, dim = true }, { token = "$prefix", bold = false, dim = false }, { token = "$session", bold = true, dim = false }], # no fg: an inline fg is one hex for both themes
 ]
 
 # one-dark and one-light recoloured as Moonfly (dark) and Sunfly (light), switched with the appearance Ghostty reports
@@ -92,3 +92,12 @@ command = "$HOME/.local/bin/mem ui"
 width = "90%"
 height = "90%"
 description = "mem briefing & ledger"
+
+# role / project / admin session launcher (separates openshell roles from host sessions)
+[[keys.command]]
+key = "prefix+o"
+type = "popup"
+command = "$HOME/.local/bin/herdr-open"
+width = "85%"
+height = "75%"
+description = "open role / project / admin"

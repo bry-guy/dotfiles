@@ -1,0 +1,561 @@
+#!/usr/bin/env node
+// writ — OpenShell capability writs (GitOps catalog in bry-guy/infra/agents + local OpenShell sandbox runner).
+//
+// Usage:
+//   writ list [--dir <agents-dir>] [--local] [--tsv]
+//   writ verify [--dir <agents-dir>]
+//   writ grant <project> <repo>/<role> <perm...> [--grant-name <name>] [--pr] [--dir <agents-dir>]
+//   writ revoke <project> <repo>/<role> <perm...> [--pr] [--dir <agents-dir>]
+//   writ repin [--pr] [--dir <agents-dir>]
+//   writ run <project> <repo>/<role> [--tab] [--local] [--dir <agents-dir>] [--model <id>] [--image <img>] [-- <cmd...>]
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+function findAgentsDir(explicit) {
+  if (explicit) return resolve(explicit);
+  if (process.env.AGENT_GRANTS_DIR) return resolve(process.env.AGENT_GRANTS_DIR);
+  const candidates = [
+    join(homedir(), ".pi", "agent", "pi-projects", "homelab", "repos", "infra", "agents"),
+    join(homedir(), "dev", "infra", "agents"),
+    join(homedir(), ".pi", "agent", "pi-projects", "homelab", "worktrees", "infra", "feat", "agent-grants-catalog", "agents"),
+  ];
+  for (const c of candidates) {
+    if (existsSync(join(c, "grants.json")) && existsSync(join(c, "verify.mjs"))) return c;
+  }
+  throw new Error(
+    "Could not locate infra/agents directory. Set AGENT_GRANTS_DIR or pass --dir <path/to/infra/agents>.",
+  );
+}
+
+function findPiProjectsRoot() {
+  const candidates = [];
+  if (process.env.PI_PROJECTS_PACKAGE_DIR) candidates.push(resolve(process.env.PI_PROJECTS_PACKAGE_DIR));
+  // Check active installed package path in ~/.pi/agent/settings.json first so writ follows the active checkout.
+  try {
+    const settings = JSON.parse(readFileSync(join(homedir(), ".pi", "agent", "settings.json"), "utf8"));
+    for (const pkg of settings.packages || []) {
+      if (typeof pkg === "string" && pkg.startsWith("/") && existsSync(join(pkg, "src", "grants-v2.ts"))) {
+        candidates.push(pkg);
+      }
+    }
+  } catch {}
+  candidates.push(
+    join(homedir(), ".pi", "agent", "git", "github.com", "bry-guy", "pi-projects"),
+    join(homedir(), ".pi", "agent", "pi-projects", "pi-web-ecosystem", "repos", "pi-projects"),
+    join(homedir(), ".pi", "agent", "pi-projects", "pi-web-ecosystem", "worktrees", "pi-projects", "agent", "openshell-grants-v2"),
+  );
+  for (const c of candidates) {
+    if (existsSync(join(c, "src", "grants-v2.ts")) && existsSync(join(c, "src", "openshell-runner.ts"))) {
+      return c;
+    }
+  }
+  throw new Error("Could not locate pi-projects package containing src/grants-v2.ts and src/openshell-runner.ts.");
+}
+
+function parseArgs(argv) {
+  const dash = argv.indexOf("--");
+  const main = dash >= 0 ? argv.slice(0, dash) : argv;
+  const cmdArgs = dash >= 0 ? argv.slice(dash + 1) : [];
+  const pos = [];
+  let dir;
+  let grantName;
+  let pr = false;
+  let local = process.env.AGENT_GRANTS_LOCAL === "1";
+  let tsv = false;
+  let openTab = false;
+  let model = process.env.PI_OPENSHELL_MODEL || "claude-haiku-4-5";
+  let image = process.env.PI_OPENSHELL_IMAGE || "ghcr.io/bry-guy/pi-web:latest";
+  for (let i = 0; i < main.length; i++) {
+    const a = main[i];
+    if (a === "--dir" && main[i + 1]) dir = resolve(main[++i]);
+    else if (a === "--grant-name" && main[i + 1]) grantName = main[++i];
+    else if (a === "--pr") pr = true;
+    else if (a === "--local") local = true;
+    else if (a === "--tsv") tsv = true;
+    else if (a === "--tab") openTab = true;
+    else if (a === "--model" && main[i + 1]) model = main[++i];
+    else if (a === "--image" && main[i + 1]) image = main[++i];
+    else if (a === "-h" || a === "--help") {
+      printUsage();
+      process.exit(0);
+    } else pos.push(a);
+  }
+  return { pos, cmdArgs, dir, grantName, pr, local, tsv, openTab, model, image };
+}
+
+function printUsage() {
+  console.log(`writ — OpenShell capability writs (infra/agents GitOps catalog + local OpenShell runner)
+
+Usage:
+  writ list [--dir <agents-dir>] [--local] [--tsv]
+  writ verify [--dir <agents-dir>]
+  writ grant <project> <repo>/<role> <perm...> [--grant-name <name>] [--pr] [--dir <agents-dir>]
+  writ revoke <project> <repo>/<role> <perm...> [--pr] [--dir <agents-dir>]
+  writ repin [--pr] [--dir <agents-dir>]
+  writ run <project> <repo>/<role> [--tab] [--local] [--dir <agents-dir>] [--model <id>] [--image <img>] [-- <cmd...>]
+
+Aliases: add -> grant, remove -> revoke
+
+Examples:
+  writ list
+  writ verify
+  writ grant castaway castaway/castaway-operator castaway-api-read --pr
+  writ run castaway castaway/castaway-operator --tab`);
+}
+
+function openGrantPr(agentsDir, title, summaryMd) {
+  const repoRoot = execFileSync("git", ["-C", dirname(agentsDir), "rev-parse", "--show-toplevel"], {
+    encoding: "utf8",
+  }).trim();
+  const status = execFileSync("git", ["-C", repoRoot, "status", "--porcelain"], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  const nonAgents = status.filter((l) => !l.slice(3).startsWith("agents/"));
+  if (nonAgents.length) {
+    throw new Error(`Refusing to open grant PR with unrelated dirty files in ${repoRoot}:\n${nonAgents.join("\n")}`);
+  }
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  const branch = `grant/${slug}-${Date.now().toString(36).slice(-4)}`;
+  execFileSync("git", ["-C", repoRoot, "checkout", "-b", branch], { stdio: "inherit" });
+  execFileSync("git", ["-C", repoRoot, "add", "agents/grants.json"], { stdio: "inherit" });
+  execFileSync("git", ["-C", repoRoot, "commit", "-m", title], { stdio: "inherit" });
+  execFileSync("git", ["-C", repoRoot, "push", "-u", "origin", branch], { stdio: "inherit" });
+  const body = `${summaryMd}\n\n_Opened via \`writ --pr\` for desktop/mobile review._\n`;
+  const url = execFileSync("gh", ["pr", "create", "--title", title, "--body", body], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  }).trim();
+  console.log(`\nOpened grant PR: ${url}`);
+}
+
+function herdrJson(args) {
+  const out = execFileSync("herdr", args, { encoding: "utf8", timeout: 3000 });
+  return JSON.parse(out || "{}")?.result;
+}
+
+function reportPaneTrust(shortRole) {
+  if (process.env.HERDR_ENV !== "1" || !process.env.HERDR_PANE_ID) return;
+  try {
+    execFileSync(
+      "herdr",
+      [
+        "pane",
+        "report-metadata",
+        process.env.HERDR_PANE_ID,
+        "--source",
+        "custom:agent-trust",
+        "--token",
+        "trust=role",
+        "--token",
+        "prefix=🔒",
+        "--token",
+        `session=${shortRole}`,
+      ],
+      { stdio: "ignore", timeout: 2500 },
+    );
+  } catch {}
+}
+
+function clearPaneTrust() {
+  if (process.env.HERDR_ENV !== "1" || !process.env.HERDR_PANE_ID) return;
+  try {
+    execFileSync(
+      "herdr",
+      [
+        "pane",
+        "report-metadata",
+        process.env.HERDR_PANE_ID,
+        "--source",
+        "custom:agent-trust",
+        "--clear-token",
+        "trust",
+        "--clear-token",
+        "prefix",
+        "--clear-token",
+        "session",
+      ],
+      { stdio: "ignore", timeout: 2500 },
+    );
+  } catch {}
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitForSandboxReady(name, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const out = execFileSync("openshell", ["sandbox", "list"], { encoding: "utf8", timeout: 10_000 });
+      if (out.split("\n").some((line) => line.includes(name) && line.includes("Ready"))) return;
+    } catch {}
+    await sleep(500);
+  }
+  throw new Error(`Timed out waiting for OpenShell sandbox ${name} to become Ready`);
+}
+
+async function loadPiProjectsModules() {
+  const root = findPiProjectsRoot();
+  const [grantsMod, runnerMod, storeMod] = await Promise.all([
+    import(pathToFileURL(join(root, "src", "grants-v2.ts")).href),
+    import(pathToFileURL(join(root, "src", "openshell-runner.ts")).href),
+    import(pathToFileURL(join(root, "src", "store.ts")).href),
+  ]);
+  return { grantsMod, runnerMod, storeMod };
+}
+
+const opts = parseArgs(process.argv.slice(2));
+const rawCmd = opts.pos[0];
+const cmd = rawCmd === "add" ? "grant" : rawCmd === "remove" ? "revoke" : rawCmd;
+
+if (!cmd) {
+  printUsage();
+  process.exit(1);
+}
+
+if (cmd === "list" && opts.tsv) {
+  const { grantsMod, storeMod } = await loadPiProjectsModules();
+  const effectiveAgentsDir = opts.dir || grantsMod.defaultAgentsDir() || (opts.local ? findAgentsDir() : undefined);
+  const projects = storeMod.listProjects().filter((p) => p.state !== "archived");
+  for (const p of projects) {
+    const listed = grantsMod.listGrantedRolesV2(p.id, p.name, { agentsDir: effectiveAgentsDir, local: opts.local });
+    for (const roleId of listed.roles) {
+      let macReady = true;
+      let perms = [];
+      let reason = "";
+      try {
+        const verified = grantsMod.verifyRoleGrantV2(p.id, p.name, roleId, {
+          agentsDir: effectiveAgentsDir,
+          local: opts.local,
+        });
+        perms = verified.permissions.map((d) => {
+          grantsMod.resolvePermissionForTarget(d, "mac");
+          return d.name;
+        });
+      } catch (e) {
+        macReady = false;
+        reason = e.message;
+      }
+      console.log(
+        `${p.name}\t${roleId}\t${macReady ? "mac-ready" : "unavailable"}\t${listed.origin || "gitops"}\t${macReady ? perms.join(",") : reason}`,
+      );
+    }
+  }
+  process.exit(0);
+}
+
+if (cmd === "run") {
+  const [, projectName, roleId] = opts.pos;
+  if (!projectName || !roleId) {
+    console.error("Usage: writ run <project> <repo>/<role> [--tab] [--local] [--dir <agents-dir>] [--model <id>] [-- <cmd...>]");
+    process.exit(1);
+  }
+  const { grantsMod, runnerMod, storeMod } = await loadPiProjectsModules();
+  const effectiveAgentsDir = opts.dir || grantsMod.defaultAgentsDir() || (opts.local ? findAgentsDir() : undefined);
+  const project = storeMod.getProject(projectName);
+  if (!project) {
+    console.error(`Unknown pi-project "${projectName}". Available: ${storeMod.listProjects().map((p) => p.name).join(", ")}`);
+    process.exit(1);
+  }
+
+  // Verify OpenShell writ and Mac target rules before spawning anything (fail closed).
+  const resolvedGrant = grantsMod.verifyRoleGrantV2(project.id, project.name, roleId, {
+    agentsDir: effectiveAgentsDir,
+    local: opts.local,
+  });
+  const macPerms = resolvedGrant.permissions.map((p) => grantsMod.resolvePermissionForTarget(p, "mac"));
+  const permEnv = runnerMod.buildPermissionEnv(macPerms);
+  const shortRole = roleId.split("/").pop() || roleId;
+
+  // --tab: open a dedicated Herdr tab inside the project's workspace and re-invoke writ run there.
+  if (opts.openTab && process.env.HERDR_ENV === "1") {
+    const wsList = herdrJson(["workspace", "list"])?.workspaces || [];
+    let wsId = wsList.find((w) => w.label === project.name)?.workspace_id;
+    let paneId;
+    if (!wsId) {
+      const createdWs = herdrJson(["workspace", "create", "--cwd", project.path, "--label", project.name, "--focus"]);
+      wsId = createdWs?.workspace?.workspace_id;
+      paneId = createdWs?.root_pane?.pane_id;
+    } else {
+      herdrJson(["workspace", "focus", wsId]);
+      const createdTab = herdrJson([
+        "tab",
+        "create",
+        "--workspace",
+        wsId,
+        "--cwd",
+        project.path,
+        "--label",
+        `🔒 ${shortRole}`,
+        "--focus",
+      ]);
+      paneId = createdTab?.root_pane?.pane_id;
+    }
+    if (!paneId) {
+      console.error("Failed to create Herdr tab for OpenShell role session.");
+      process.exit(1);
+    }
+    const args = [
+      process.argv[1],
+      "run",
+      projectName,
+      roleId,
+      ...(opts.local ? ["--local"] : []),
+      ...(opts.dir ? ["--dir", opts.dir] : []),
+      ...(opts.model ? ["--model", opts.model] : []),
+      ...(opts.image ? ["--image", opts.image] : []),
+      ...(opts.cmdArgs.length ? ["--", ...opts.cmdArgs] : []),
+    ]
+      .map((s) => `'${String(s).replace(/'/g, "'\\''")}'`)
+      .join(" ");
+    execFileSync("herdr", ["pane", "run", paneId, args], { stdio: "ignore" });
+    process.exit(0);
+  }
+
+  const modelProvider = process.env.PI_OPENSHELL_MODEL_PROVIDER || "pi-web-anthropic";
+  await runnerMod.syncAnthropicProvider(modelProvider);
+
+  const providers = [...new Set([modelProvider, ...macPerms.flatMap((p) => p.providers)])];
+  const policyYaml = runnerMod.buildSandboxPolicy(macPerms);
+  const driverConfigJson = runnerMod.buildDriverConfig(macPerms);
+  const sandboxName = `role-i-${randomBytes(4).toString("hex")}`;
+
+  const dir = mkdtempSync(join(tmpdir(), "writ-openshell-"));
+  const policyFile = join(dir, "policy.yaml");
+  writeFileSync(policyFile, policyYaml, { mode: 0o600 });
+
+  const createArgs = ["sandbox", "create", "--name", sandboxName, "--from", opts.image];
+  for (const prov of providers) createArgs.push("--provider", prov);
+  if (driverConfigJson) createArgs.push("--driver-config-json", driverConfigJson);
+  createArgs.push("--policy", policyFile, "--", "/bin/sh", "-c", "sleep 86400");
+
+  reportPaneTrust(shortRole);
+  console.log(`\x1b[1;32m🔒 Starting OpenShell sandbox ${sandboxName}\x1b[0m`);
+  console.log(`   project:     ${project.name}`);
+  console.log(`   role:        ${roleId} (${resolvedGrant.origin})`);
+  console.log(`   permissions: ${macPerms.map((p) => p.name).join(", ")}`);
+  console.log(`   providers:   ${providers.join(", ")}\n`);
+
+  const createProc = spawn("openshell", createArgs, { stdio: ["ignore", "pipe", "pipe"] });
+  let createErr = "";
+  createProc.stderr.on("data", (d) => { createErr += String(d); });
+  const createExited = new Promise((res) => createProc.on("exit", res));
+
+  let cleaned = false;
+  function cleanup() {
+    if (cleaned) return;
+    cleaned = true;
+    clearPaneTrust();
+    try { createProc.kill("SIGTERM"); } catch {}
+    try {
+      console.log(`\n\x1b[2mCleaning up OpenShell sandbox ${sandboxName}…\x1b[0m`);
+      execFileSync("openshell", ["sandbox", "delete", sandboxName], { stdio: "ignore", timeout: 30_000 });
+    } catch {}
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+
+  process.on("SIGINT", () => { cleanup(); process.exit(130); });
+  process.on("SIGTERM", () => { cleanup(); process.exit(143); });
+
+  try {
+    await Promise.race([
+      waitForSandboxReady(sandboxName),
+      createExited.then((code) => {
+        if (code !== 0) throw new Error(`openshell sandbox create failed (rc=${code}): ${createErr.trim()}`);
+      }),
+    ]);
+
+    const roleB64 = Buffer.from(roleId, "utf8").toString("base64");
+    const projB64 = Buffer.from(project.name, "utf8").toString("base64");
+    const envExports = Object.entries(permEnv).map(([k, v]) => {
+      const vB64 = Buffer.from(v, "utf8").toString("base64");
+      return `export ${k}="$(printf '%s' '${vB64}' | base64 -d)"`;
+    });
+
+    const firstMount = macPerms.flatMap((p) => p.mounts)[0]?.target;
+    const cdLine = firstMount ? `cd '${firstMount}' 2>/dev/null || true` : "";
+    const runCmd = opts.cmdArgs.length
+      ? `exec ${opts.cmdArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ")}`
+      : `exec /app/node_modules/.bin/pi --no-session -e /app/server/extensions/openshell-oauth.js --provider anthropic --model '${opts.model}'`;
+
+    const script = [
+      "set -eu",
+      "mkdir -p /tmp/pi-agent",
+      'cat > /tmp/pi-agent/auth.json <<\'EOF\'\n{"anthropic":{"type":"oauth","access":"sk-ant-oat01-openshell","refresh":"unused","expires":4102444800000}}\nEOF',
+      `export PI_ROLE="$(printf '%s' '${roleB64}' | base64 -d)"`,
+      `export AGENT_ROLE="$PI_ROLE"`,
+      `export AGENT_PROJECT="$(printf '%s' '${projB64}' | base64 -d)"`,
+      "export AGENT_SANDBOX=openshell",
+      "export PI_CODING_AGENT_DIR=/tmp/pi-agent",
+      "export PI_ANTHROPIC_PLACEHOLDER_FILE=/tmp/pi-agent/placeholder",
+      `export PS1='[🔒 ${shortRole}] \\w $ '`,
+      ...envExports,
+      cdLine,
+      runCmd,
+    ].filter(Boolean).join("\n");
+
+    const execProc = spawn(
+      "openshell",
+      ["sandbox", "exec", "-n", sandboxName, "--no-login-shell", "--", "/bin/sh", "-c", script],
+      { stdio: "inherit" },
+    );
+    const code = await new Promise((res) => execProc.on("exit", res));
+    cleanup();
+    process.exit(code ?? 0);
+  } catch (err) {
+    console.error(`error: ${err.message}`);
+    cleanup();
+    process.exit(1);
+  }
+}
+
+const agentsDir = findAgentsDir(opts.dir);
+const verifier = await import(pathToFileURL(join(agentsDir, "verify.mjs")).href);
+
+if (cmd === "verify") {
+  const res = verifier.verifyAgentsDir(agentsDir);
+  if (!res.ok) {
+    for (const e of res.errors) console.error("error:", e);
+    process.exit(1);
+  }
+  console.log(`ok (${agentsDir}): ${res.catalog.size} OpenShell permission(s), ${Object.keys(res.grants.projects || {}).length} project(s).`);
+  process.exit(0);
+}
+
+if (cmd === "list") {
+  const res = verifier.verifyAgentsDir(agentsDir);
+  console.log(`OpenShell catalog: ${agentsDir}`);
+  console.log(`permissions (${res.catalog.size}): ${[...res.catalog.keys()].sort().join(", ")}\n`);
+  for (const [proj, pSpec] of Object.entries(res.grants.projects || {})) {
+    for (const [roleId, roleSpec] of Object.entries(pSpec.roles || {})) {
+      const pins = Array.isArray(roleSpec) ? roleSpec : roleSpec.permissions || [];
+      const names = pins.map((p) => p.slice(0, p.lastIndexOf("@")));
+      const targets = [];
+      const providers = new Set();
+      for (const n of names) {
+        const d = res.catalog.get(n);
+        if (!d) continue;
+        if (d.mac || (!d.mac && !d.web)) targets.push("mac");
+        if (d.web || (!d.mac && !d.web)) targets.push("web");
+        for (const pv of [...(d.providers || []), ...(d.mac?.providers || []), ...(d.web?.providers || [])]) {
+          providers.add(pv);
+        }
+      }
+      const uniqueTargets = [...new Set(targets)].join("+") || "none";
+      console.log(`  ${proj} / ${roleId}  [${uniqueTargets}]`);
+      console.log(`    permissions: ${names.join(", ") || "(none)"}`);
+      if (providers.size) console.log(`    openshell providers: ${[...providers].join(", ")}`);
+    }
+  }
+  if (!res.ok) {
+    console.error("\nwarnings/errors:");
+    for (const e of res.errors) console.error("  -", e);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+if (cmd === "grant" || cmd === "revoke" || cmd === "repin") {
+  const grantsPath = join(agentsDir, "grants.json");
+  const { catalog } = verifier.loadCatalogFromDir(agentsDir);
+  const grants = existsSync(grantsPath)
+    ? JSON.parse(readFileSync(grantsPath, "utf8"))
+    : { version: 2, projects: {} };
+  grants.version = 2;
+  grants.projects ||= {};
+
+  let title = "grant: re-pin openshell permissions";
+  if (cmd === "grant") {
+    const [, project, roleId, ...permNames] = opts.pos;
+    if (!project || !roleId || !permNames.length) {
+      throw new Error("Usage: writ grant <project> <repo>/<role> <perm...>");
+    }
+    grants.projects[project] ||= { roles: {} };
+    grants.projects[project].roles ||= {};
+    const existing = grants.projects[project].roles[roleId];
+    const spec = Array.isArray(existing)
+      ? { permissions: [...existing] }
+      : existing && typeof existing === "object"
+        ? { ...existing, permissions: [...(existing.permissions || [])] }
+        : { permissions: [] };
+
+    const pinMap = new Map();
+    for (const p of spec.permissions) {
+      const { name } = verifier.parsePin(p);
+      pinMap.set(name, p);
+    }
+    for (const name of permNames) {
+      const def = catalog.get(name);
+      if (!def) throw new Error(`Unknown permission "${name}" (available: ${[...catalog.keys()].sort().join(", ")})`);
+      pinMap.set(name, verifier.pinPermission(def));
+    }
+    spec.permissions = [...pinMap.values()];
+    if (opts.grantName) {
+      spec.web ||= {};
+      spec.web.grantName = opts.grantName;
+    }
+    grants.projects[project].roles[roleId] = spec;
+    title = `grant(${project}): ${roleId} += ${permNames.join(", ")}`;
+  } else if (cmd === "revoke") {
+    const [, project, roleId, ...permNames] = opts.pos;
+    if (!project || !roleId || !permNames.length) {
+      throw new Error("Usage: writ revoke <project> <repo>/<role> <perm...>");
+    }
+    const existing = grants.projects[project]?.roles?.[roleId];
+    if (!existing) throw new Error(`No writ found for ${project} / ${roleId}`);
+    const removeSet = new Set(permNames);
+    const pins = (Array.isArray(existing) ? existing : existing.permissions || []).filter((p) => {
+      const { name } = verifier.parsePin(p);
+      return !removeSet.has(name);
+    });
+    if (pins.length === 0) {
+      delete grants.projects[project].roles[roleId];
+    } else if (Array.isArray(existing)) {
+      grants.projects[project].roles[roleId] = pins;
+    } else {
+      existing.permissions = pins;
+    }
+    title = `grant(${project}): ${roleId} -= ${permNames.join(", ")}`;
+  } else if (cmd === "repin") {
+    for (const [, pSpec] of Object.entries(grants.projects)) {
+      for (const [roleId, roleSpec] of Object.entries(pSpec.roles || {})) {
+        const pins = Array.isArray(roleSpec) ? roleSpec : roleSpec.permissions || [];
+        const updated = pins.map((p) => {
+          const { name } = verifier.parsePin(p);
+          const def = catalog.get(name);
+          if (!def) throw new Error(`Cannot repin ${roleId}: unknown permission "${name}"`);
+          return verifier.pinPermission(def);
+        });
+        if (Array.isArray(roleSpec)) pSpec.roles[roleId] = updated;
+        else roleSpec.permissions = updated;
+      }
+    }
+  }
+
+  writeFileSync(grantsPath, `${JSON.stringify(grants, null, 2)}\n`);
+  const verified = verifier.verifyAgentsDir(agentsDir);
+  if (!verified.ok) {
+    for (const e of verified.errors) console.error("error:", e);
+    process.exit(1);
+  }
+  console.log(`Updated ${grantsPath}`);
+  const summaryMd = execFileSync("node", [join(agentsDir, "verify.mjs"), "--diff-base", "origin/main"], {
+    encoding: "utf8",
+  }).trim();
+  console.log("\n" + summaryMd);
+  if (opts.pr) openGrantPr(agentsDir, title, summaryMd);
+  process.exit(0);
+}
+
+printUsage();
+process.exit(1);
