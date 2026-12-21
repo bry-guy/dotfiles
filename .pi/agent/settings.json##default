@@ -85,6 +85,8 @@
     "thinking": "off"
   },
   "pi-keepalive": {
+    "darwin": "auto",
+    "linux": "off",
     "linger": "30m"
   },
   "extensionChangelogVersions": {
