@@ -1,18 +1,10 @@
 #!/usr/bin/env node
-// writ — OpenShell capability writs (GitOps catalog in bry-guy/infra/agents + local OpenShell sandbox runner).
-//
-// Usage:
-//   writ list [--dir <agents-dir>] [--local] [--tsv]
-//   writ verify [--dir <agents-dir>]
-//   writ grant <project> <repo>/<role> <perm...> [--grant-name <name>] [--pr] [--dir <agents-dir>]
-//   writ revoke <project> <repo>/<role> <perm...> [--pr] [--dir <agents-dir>]
-//   writ repin [--pr] [--dir <agents-dir>]
-//   writ run <project> <repo>/<role> [--tab] [--local] [--dir <agents-dir>] [--model <id>] [--image <img>] [-- <cmd...>]
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 
 function findAgentsDir(explicit) {
@@ -21,7 +13,6 @@ function findAgentsDir(explicit) {
   const candidates = [
     join(homedir(), ".pi", "agent", "pi-projects", "homelab", "repos", "infra", "agents"),
     join(homedir(), "dev", "infra", "agents"),
-    join(homedir(), ".pi", "agent", "pi-projects", "homelab", "worktrees", "infra", "feat", "agent-grants-catalog", "agents"),
   ];
   for (const c of candidates) {
     if (existsSync(join(c, "grants.json")) && existsSync(join(c, "verify.mjs"))) return c;
@@ -31,10 +22,9 @@ function findAgentsDir(explicit) {
   );
 }
 
-function findPiProjectsRoot() {
+function findPiProjectsRoot(requireWorkspaced = false) {
   const candidates = [];
   if (process.env.PI_PROJECTS_PACKAGE_DIR) candidates.push(resolve(process.env.PI_PROJECTS_PACKAGE_DIR));
-  // Check active installed package path in ~/.pi/agent/settings.json first so writ follows the active checkout.
   try {
     const settings = JSON.parse(readFileSync(join(homedir(), ".pi", "agent", "settings.json"), "utf8"));
     for (const pkg of settings.packages || []) {
@@ -46,13 +36,16 @@ function findPiProjectsRoot() {
   candidates.push(
     join(homedir(), ".pi", "agent", "git", "github.com", "bry-guy", "pi-projects"),
     join(homedir(), ".pi", "agent", "pi-projects", "pi-web-ecosystem", "repos", "pi-projects"),
-    join(homedir(), ".pi", "agent", "pi-projects", "pi-web-ecosystem", "worktrees", "pi-projects", "agent", "openshell-grants-v2"),
   );
-  for (const c of candidates) {
-    if (existsSync(join(c, "src", "grants-v2.ts")) && existsSync(join(c, "src", "openshell-runner.ts"))) {
-      return c;
-    }
+  const matches = candidates.filter(
+    (c) => existsSync(join(c, "src", "grants-v2.ts")) && existsSync(join(c, "src", "openshell-runner.ts")),
+  );
+  if (requireWorkspaced) {
+    const withWs = matches.find((c) => existsSync(join(c, "src", "workspaced-runner.ts")));
+    if (withWs) return withWs;
   }
+  const preferred = matches.find((c) => existsSync(join(c, "src", "workspaced-runner.ts"))) || matches[0];
+  if (preferred) return preferred;
   throw new Error("Could not locate pi-projects package containing src/grants-v2.ts and src/openshell-runner.ts.");
 }
 
@@ -65,8 +58,16 @@ function parseArgs(argv) {
   let grantName;
   let pr = false;
   let local = process.env.AGENT_GRANTS_LOCAL === "1";
+  let remote = false;
+  let localRunner = false;
+  let workspacedUrl;
+  let sessionId;
+  let force = false;
   let tsv = false;
   let openTab = false;
+  let fresh = false;
+  let ephemeral = false;
+  let modelExplicit = false;
   let model = process.env.PI_OPENSHELL_MODEL || "claude-haiku-4-5";
   let image = process.env.PI_OPENSHELL_IMAGE || "ghcr.io/bry-guy/pi-web:latest";
   for (let i = 0; i < main.length; i++) {
@@ -75,36 +76,73 @@ function parseArgs(argv) {
     else if (a === "--grant-name" && main[i + 1]) grantName = main[++i];
     else if (a === "--pr") pr = true;
     else if (a === "--local") local = true;
+    else if (a === "--remote") remote = true;
+    else if (a === "--local-runner") localRunner = true;
+    else if (a === "--workspaced-url" && main[i + 1]) workspacedUrl = main[++i];
+    else if (a === "--session" && main[i + 1]) sessionId = main[++i];
+    else if (a === "--force") force = true;
     else if (a === "--tsv") tsv = true;
     else if (a === "--tab") openTab = true;
-    else if (a === "--model" && main[i + 1]) model = main[++i];
-    else if (a === "--image" && main[i + 1]) image = main[++i];
+    else if (a === "--fresh") fresh = true;
+    else if (a === "--ephemeral") ephemeral = true;
+    else if (a === "--model" && main[i + 1]) {
+      model = main[++i];
+      modelExplicit = true;
+    } else if (a === "--image" && main[i + 1]) image = main[++i];
     else if (a === "-h" || a === "--help") {
       printUsage();
       process.exit(0);
     } else pos.push(a);
   }
-  return { pos, cmdArgs, dir, grantName, pr, local, tsv, openTab, model, image };
+  return {
+    pos,
+    cmdArgs,
+    dir,
+    grantName,
+    pr,
+    local,
+    remote,
+    localRunner,
+    workspacedUrl,
+    sessionId,
+    force,
+    tsv,
+    openTab,
+    fresh,
+    ephemeral,
+    model,
+    modelExplicit,
+    image,
+  };
 }
 
 function printUsage() {
-  console.log(`writ — OpenShell capability writs (infra/agents GitOps catalog + local OpenShell runner)
+  console.log(`writ — OpenShell capability writs (infra/agents GitOps catalog + local/remote OpenShell runner)
 
 Usage:
-  writ list [--dir <agents-dir>] [--local] [--tsv]
+  writ list [--dir <agents-dir>] [--local] [--remote] [--workspaced-url <url>] [--tsv]
   writ verify [--dir <agents-dir>]
   writ grant <project> <repo>/<role> <perm...> [--grant-name <name>] [--pr] [--dir <agents-dir>]
   writ revoke <project> <repo>/<role> <perm...> [--pr] [--dir <agents-dir>]
   writ repin [--pr] [--dir <agents-dir>]
-  writ run <project> <repo>/<role> [--tab] [--local] [--dir <agents-dir>] [--model <id>] [--image <img>] [-- <cmd...>]
+  writ run <project> <repo>/<role> [--remote|--local-runner] [--workspaced-url <url>] [--session <id>] [--tab] [--fresh] [--ephemeral] [--local] [--dir <agents-dir>] [--model <id>] [--image <img>] [-- <cmd|prompt...>]
+  writ stop <project> <repo>/<role> [--remote|--local-runner] [--workspaced-url <url>] [--force]
+  writ reset <project> <repo>/<role> [--remote|--local-runner] [--workspaced-url <url>]
 
 Aliases: add -> grant, remove -> revoke
 
+Runner selection:
+  --remote / WRIT_RUNNER=remote  Run via workspaced (WORKSPACED_URL + WORKSPACED_TOKEN)
+  --local-runner / WRIT_RUNNER=local  Run via local openshell CLI
+  Default: remote automatically when WORKSPACED_URL is set and local openshell is absent (e.g. on tau); local otherwise.
+
 Examples:
   writ list
+  writ list --remote
   writ verify
   writ grant castaway castaway/castaway-operator castaway-api-read --pr
-  writ run castaway castaway/castaway-operator --tab`);
+  writ run castaway castaway/castaway-operator --tab
+  writ run --remote castaway castaway/castaway-operator -- "check castaway status"`);
 }
 
 function openGrantPr(agentsDir, title, summaryMd) {
@@ -188,30 +226,190 @@ function clearPaneTrust() {
   } catch {}
 }
 
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-async function waitForSandboxReady(name, timeoutMs = 60_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const out = execFileSync("openshell", ["sandbox", "list"], { encoding: "utf8", timeout: 10_000 });
-      if (out.split("\n").some((line) => line.includes(name) && line.includes("Ready"))) return;
-    } catch {}
-    await sleep(500);
+async function loadPiProjectsModules(requireWorkspaced = false) {
+  const root = findPiProjectsRoot(requireWorkspaced);
+  const wsPath = join(root, "src", "workspaced-runner.ts");
+  if (requireWorkspaced && !existsSync(wsPath)) {
+    throw new Error(`pi-projects at ${root} does not include src/workspaced-runner.ts (update pi-projects or set PI_PROJECTS_PACKAGE_DIR).`);
   }
-  throw new Error(`Timed out waiting for OpenShell sandbox ${name} to become Ready`);
-}
-
-async function loadPiProjectsModules() {
-  const root = findPiProjectsRoot();
-  const [grantsMod, runnerMod, storeMod] = await Promise.all([
+  const [grantsMod, runnerMod, storeMod, workspacedMod] = await Promise.all([
     import(pathToFileURL(join(root, "src", "grants-v2.ts")).href),
     import(pathToFileURL(join(root, "src", "openshell-runner.ts")).href),
     import(pathToFileURL(join(root, "src", "store.ts")).href),
+    existsSync(wsPath) ? import(pathToFileURL(wsPath).href) : Promise.resolve(null),
   ]);
-  return { grantsMod, runnerMod, storeMod };
+  return { grantsMod, runnerMod, storeMod, workspacedMod };
+}
+
+function resolveRemoteMode(workspacedMod) {
+  if (!workspacedMod) {
+    if (opts.remote || String(process.env.WRIT_RUNNER || "").toLowerCase() === "remote") {
+      throw new Error("Remote runner requires pi-projects with src/workspaced-runner.ts (update pi-projects or set PI_PROJECTS_PACKAGE_DIR).");
+    }
+    return false;
+  }
+  return workspacedMod.shouldUseRemoteRunner({ remote: opts.remote, localRunner: opts.localRunner });
+}
+
+async function readStdinAll() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString("utf8").trim();
+}
+
+async function runRemoteWrit(workspacedMod, projectName, roleId) {
+  const cfg = workspacedMod.resolveWorkspacedConfig({ url: opts.workspacedUrl });
+  const client = workspacedMod.createWorkspacedClient(cfg);
+  const shortRole = roleId.split("/").pop() || roleId;
+
+  reportPaneTrust(shortRole);
+  let workspaceName = "";
+  let cleaned = false;
+  async function cleanup() {
+    if (cleaned) return;
+    cleaned = true;
+    clearPaneTrust();
+    if (opts.ephemeral && workspaceName) {
+      try {
+        process.stderr.write(`\n\x1b[2mDeleting ephemeral remote workspace ${workspaceName}…\x1b[0m\n`);
+        await client.deleteWorkspace(workspaceName, { purge: true });
+      } catch (e) {
+        process.stderr.write(`\x1b[33mwarning: could not delete ephemeral workspace ${workspaceName}: ${e.message}\x1b[0m\n`);
+      }
+    }
+  }
+
+  try {
+    const { match, action } = await client.ensureRoleWorkspace({
+      project: projectName,
+      roleId,
+      fresh: opts.fresh,
+      onStatus(msg) {
+        process.stderr.write(`\x1b[2m${msg}\x1b[0m\n`);
+      },
+    });
+    workspaceName = match.workspaceName;
+
+    let sessionId = opts.sessionId;
+    let resolvedModel;
+    if (!sessionId) {
+      const requestedModel = opts.modelExplicit ? opts.model : process.env.PI_OPENSHELL_MODEL || undefined;
+      const created = await client.createSession(workspaceName, match.workspaceProject, {
+        name: `writ: ${shortRole}`,
+        model: requestedModel,
+        agent: roleId,
+        kind: "run",
+        onStatus(msg) {
+          process.stderr.write(`\x1b[2m${msg}\x1b[0m\n`);
+        },
+      });
+      sessionId = created.sessionId;
+      resolvedModel = created.model;
+    }
+
+    process.stderr.write(
+      `\x1b[1;32m🔒 Remote OpenShell sandbox ${workspaceName}\x1b[0m (${action}${opts.ephemeral ? ", ephemeral" : ", persistent"})\n`,
+    );
+    process.stderr.write(`   workspaced: ${cfg.url}\n`);
+    process.stderr.write(`   project:    ${projectName}\n`);
+    process.stderr.write(`   role:       ${roleId} (grant: ${match.grant.name})\n`);
+    process.stderr.write(`   session:    ${sessionId}${resolvedModel ? ` (${resolvedModel})` : ""}\n`);
+    if (match.grant.providers?.length) {
+      process.stderr.write(`   providers:  ${match.grant.providers.join(", ")}\n`);
+    }
+    process.stderr.write("\n");
+
+    const runOneTurn = async (promptText) => {
+      const ac = new AbortController();
+      const onSigInt = () => {
+        process.stderr.write("\n\x1b[2mStopping remote turn…\x1b[0m\n");
+        ac.abort();
+      };
+      process.once("SIGINT", onSigInt);
+      let wroteDelta = false;
+      let endedWithNewline = true;
+      try {
+        const res = await client.runTurn(workspaceName, sessionId, promptText, {
+          signal: ac.signal,
+          onStatus(msg) {
+            if (!endedWithNewline) {
+              process.stdout.write("\n");
+              endedWithNewline = true;
+            }
+            process.stderr.write(`\x1b[2m${msg}\x1b[0m\n`);
+          },
+          onToolStart(evt) {
+            if (!endedWithNewline) {
+              process.stdout.write("\n");
+              endedWithNewline = true;
+            }
+            process.stderr.write(`\x1b[2m▸ ${evt.name || "tool"}${evt.argsSummary ? ` ${evt.argsSummary}` : ""}\x1b[0m\n`);
+          },
+          onToolEnd(evt) {
+            if (evt.ok === false) {
+              process.stderr.write(`\x1b[31m✗ tool failed${evt.meta ? ` (${evt.meta})` : ""}\x1b[0m\n`);
+            }
+          },
+          onTextDelta(delta) {
+            wroteDelta = true;
+            process.stdout.write(delta);
+            endedWithNewline = delta.endsWith("\n");
+          },
+        });
+        if (!wroteDelta && res.text && res.status === "done") {
+          process.stdout.write(res.text);
+          endedWithNewline = res.text.endsWith("\n");
+        }
+        if (!endedWithNewline) process.stdout.write("\n");
+        if (res.status !== "done") {
+          process.stderr.write(`\x1b[31m${res.status}: ${res.text}\x1b[0m\n`);
+        }
+        return res;
+      } finally {
+        process.removeListener("SIGINT", onSigInt);
+      }
+    };
+
+    const inlinePrompt = opts.cmdArgs.length ? opts.cmdArgs.join(" ").trim() : "";
+    const pipedPrompt = !inlinePrompt && !process.stdin.isTTY ? await readStdinAll() : "";
+    const singlePrompt = inlinePrompt || pipedPrompt;
+
+    if (singlePrompt) {
+      const res = await runOneTurn(singlePrompt);
+      await cleanup();
+      process.exit(res.status === "done" ? 0 : res.status === "stopped" ? 130 : 1);
+    }
+
+    process.stderr.write("\x1b[2mInteractive remote session. Type a prompt and press Enter (/exit or Ctrl-D to quit, Ctrl-C to stop a turn).\x1b[0m\n\n");
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+      for (;;) {
+        let line;
+        try {
+          line = await rl.question(`\x1b[1;32m[🔒 ${shortRole}]\x1b[0m > `);
+        } catch {
+          break;
+        }
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (trimmed === "/exit" || trimmed === "/quit") break;
+        if (trimmed === "/stop") {
+          await client.stopSession(workspaceName, sessionId);
+          continue;
+        }
+        await runOneTurn(trimmed);
+        process.stderr.write("\n");
+      }
+    } finally {
+      rl.close();
+    }
+    await cleanup();
+    process.exit(0);
+  } catch (err) {
+    console.error(`error: ${err.message}`);
+    await cleanup();
+    process.exit(1);
+  }
 }
 
 const opts = parseArgs(process.argv.slice(2));
@@ -223,6 +421,82 @@ if (!cmd) {
   process.exit(1);
 }
 
+if (cmd === "stop" || cmd === "reset") {
+  const [, projectName, roleId] = opts.pos;
+  if (!projectName || !roleId) {
+    console.error(`Usage: writ ${cmd} <project> <repo>/<role> [--remote|--local-runner]`);
+    process.exit(1);
+  }
+  const { runnerMod, workspacedMod } = await loadPiProjectsModules(opts.remote);
+  if (resolveRemoteMode(workspacedMod)) {
+    const cfg = workspacedMod.resolveWorkspacedConfig({ url: opts.workspacedUrl });
+    const client = workspacedMod.createWorkspacedClient(cfg);
+    if (cmd === "stop") {
+      const res = await client.stopRoleWorkspace(projectName, roleId, { force: opts.force });
+      console.log(
+        res.existed
+          ? `Stopped remote OpenShell workspace ${res.workspaceName}`
+          : `Remote OpenShell workspace ${res.workspaceName} does not exist`,
+      );
+    } else {
+      const res = await client.resetRoleWorkspace(projectName, roleId);
+      console.log(
+        res.existed
+          ? `Reset remote OpenShell workspace ${res.workspaceName} (PVC purged)`
+          : `Remote OpenShell workspace ${res.workspaceName} does not exist`,
+      );
+    }
+    process.exit(0);
+  }
+  if (cmd === "stop") {
+    const name = runnerMod.roleSandboxName(projectName, roleId);
+    await runnerMod.stopPersistentSandbox(name);
+    console.log(`Stopped OpenShell sandbox ${name}`);
+  } else {
+    const name = await runnerMod.resetPersistentSandbox(projectName, roleId);
+    console.log(`Reset OpenShell sandbox ${name}`);
+  }
+  process.exit(0);
+}
+
+if (cmd === "list") {
+  let useRemoteList = opts.remote;
+  let workspacedMod = null;
+  if (!useRemoteList && !opts.dir && !opts.local && !opts.localRunner) {
+    try {
+      const mods = await loadPiProjectsModules(false);
+      workspacedMod = mods.workspacedMod;
+      useRemoteList = resolveRemoteMode(workspacedMod);
+    } catch {}
+  }
+  if (useRemoteList) {
+    if (!workspacedMod) ({ workspacedMod } = await loadPiProjectsModules(true));
+    const cfg = workspacedMod.resolveWorkspacedConfig({ url: opts.workspacedUrl });
+    const client = workspacedMod.createWorkspacedClient(cfg);
+    const [roleGrants, workspaces] = await Promise.all([client.listRoleGrants(), client.listWorkspaces()]);
+    const wsByName = new Map(workspaces.map((w) => [w.name, w]));
+    if (opts.tsv) {
+      for (const m of roleGrants) {
+        const ws = wsByName.get(m.workspaceName);
+        const state = ws ? ws.state || (ws.ready ? "running" : "starting") : "uncreated";
+        console.log(`${m.project}\t${m.role}\t${state}\tworkspaced:${m.grant.name}\t${(m.grant.providers || []).join(",")}`);
+      }
+      process.exit(0);
+    }
+    console.log(`Workspaced endpoint: ${cfg.url}`);
+    console.log(`Remote OpenShell role grants (${roleGrants.length}):\n`);
+    for (const m of roleGrants) {
+      const ws = wsByName.get(m.workspaceName);
+      const state = ws ? ws.state || (ws.ready ? "running" : "starting") : "not created";
+      console.log(`  ${m.project} / ${m.role}`);
+      console.log(`    grant:      ${m.grant.name}`);
+      console.log(`    workspace:  ${m.workspaceName} (${state})`);
+      if (m.grant.providers?.length) console.log(`    providers:  ${m.grant.providers.join(", ")}`);
+    }
+    process.exit(0);
+  }
+}
+
 if (cmd === "list" && opts.tsv) {
   const { grantsMod, storeMod } = await loadPiProjectsModules();
   const effectiveAgentsDir = opts.dir || grantsMod.defaultAgentsDir() || (opts.local ? findAgentsDir() : undefined);
@@ -230,7 +504,7 @@ if (cmd === "list" && opts.tsv) {
   for (const p of projects) {
     const listed = grantsMod.listGrantedRolesV2(p.id, p.name, { agentsDir: effectiveAgentsDir, local: opts.local });
     for (const roleId of listed.roles) {
-      let macReady = true;
+      let ready = true;
       let perms = [];
       let reason = "";
       try {
@@ -238,16 +512,13 @@ if (cmd === "list" && opts.tsv) {
           agentsDir: effectiveAgentsDir,
           local: opts.local,
         });
-        perms = verified.permissions.map((d) => {
-          grantsMod.resolvePermissionForTarget(d, "mac");
-          return d.name;
-        });
+        perms = verified.permissions.map((d) => d.name);
       } catch (e) {
-        macReady = false;
+        ready = false;
         reason = e.message;
       }
       console.log(
-        `${p.name}\t${roleId}\t${macReady ? "mac-ready" : "unavailable"}\t${listed.origin || "gitops"}\t${macReady ? perms.join(",") : reason}`,
+        `${p.name}\t${roleId}\t${ready ? "ready" : "unavailable"}\t${listed.origin || "gitops"}\t${ready ? perms.join(",") : reason}`,
       );
     }
   }
@@ -257,33 +528,24 @@ if (cmd === "list" && opts.tsv) {
 if (cmd === "run") {
   const [, projectName, roleId] = opts.pos;
   if (!projectName || !roleId) {
-    console.error("Usage: writ run <project> <repo>/<role> [--tab] [--local] [--dir <agents-dir>] [--model <id>] [-- <cmd...>]");
+    console.error(
+      "Usage: writ run <project> <repo>/<role> [--remote|--local-runner] [--workspaced-url <url>] [--session <id>] [--tab] [--fresh] [--ephemeral] [--local] [--dir <agents-dir>] [--model <id>] [-- <cmd|prompt...>]",
+    );
     process.exit(1);
   }
-  const { grantsMod, runnerMod, storeMod } = await loadPiProjectsModules();
-  const effectiveAgentsDir = opts.dir || grantsMod.defaultAgentsDir() || (opts.local ? findAgentsDir() : undefined);
-  const project = storeMod.getProject(projectName);
-  if (!project) {
-    console.error(`Unknown pi-project "${projectName}". Available: ${storeMod.listProjects().map((p) => p.name).join(", ")}`);
-    process.exit(1);
-  }
-
-  // Verify OpenShell writ and Mac target rules before spawning anything (fail closed).
-  const resolvedGrant = grantsMod.verifyRoleGrantV2(project.id, project.name, roleId, {
-    agentsDir: effectiveAgentsDir,
-    local: opts.local,
-  });
-  const macPerms = resolvedGrant.permissions.map((p) => grantsMod.resolvePermissionForTarget(p, "mac"));
-  const permEnv = runnerMod.buildPermissionEnv(macPerms);
+  const { grantsMod, runnerMod, storeMod, workspacedMod } = await loadPiProjectsModules(opts.remote);
+  const useRemote = resolveRemoteMode(workspacedMod);
   const shortRole = roleId.split("/").pop() || roleId;
+  const project = storeMod.getProject(projectName);
 
-  // --tab: open a dedicated Herdr tab inside the project's workspace and re-invoke writ run there.
   if (opts.openTab && process.env.HERDR_ENV === "1") {
+    const tabCwd = project?.path || process.cwd();
+    const wsLabel = project?.name || projectName;
     const wsList = herdrJson(["workspace", "list"])?.workspaces || [];
-    let wsId = wsList.find((w) => w.label === project.name)?.workspace_id;
+    let wsId = wsList.find((w) => w.label === wsLabel)?.workspace_id;
     let paneId;
     if (!wsId) {
-      const createdWs = herdrJson(["workspace", "create", "--cwd", project.path, "--label", project.name, "--focus"]);
+      const createdWs = herdrJson(["workspace", "create", "--cwd", tabCwd, "--label", wsLabel, "--focus"]);
       wsId = createdWs?.workspace?.workspace_id;
       paneId = createdWs?.root_pane?.pane_id;
     } else {
@@ -294,7 +556,7 @@ if (cmd === "run") {
         "--workspace",
         wsId,
         "--cwd",
-        project.path,
+        tabCwd,
         "--label",
         `🔒 ${shortRole}`,
         "--focus",
@@ -310,9 +572,15 @@ if (cmd === "run") {
       "run",
       projectName,
       roleId,
+      ...(opts.remote ? ["--remote"] : []),
+      ...(opts.localRunner ? ["--local-runner"] : []),
+      ...(opts.workspacedUrl ? ["--workspaced-url", opts.workspacedUrl] : []),
+      ...(opts.sessionId ? ["--session", opts.sessionId] : []),
+      ...(opts.fresh ? ["--fresh"] : []),
+      ...(opts.ephemeral ? ["--ephemeral"] : []),
       ...(opts.local ? ["--local"] : []),
       ...(opts.dir ? ["--dir", opts.dir] : []),
-      ...(opts.model ? ["--model", opts.model] : []),
+      ...(opts.modelExplicit ? ["--model", opts.model] : []),
       ...(opts.image ? ["--image", opts.image] : []),
       ...(opts.cmdArgs.length ? ["--", ...opts.cmdArgs] : []),
     ]
@@ -322,58 +590,77 @@ if (cmd === "run") {
     process.exit(0);
   }
 
+  if (useRemote) {
+    await runRemoteWrit(workspacedMod, projectName, roleId);
+    process.exit(0);
+  }
+
+  const effectiveAgentsDir = opts.dir || grantsMod.defaultAgentsDir() || (opts.local ? findAgentsDir() : undefined);
+  if (!project) {
+    console.error(`Unknown pi-project "${projectName}". Available: ${storeMod.listProjects().map((p) => p.name).join(", ")}`);
+    process.exit(1);
+  }
+
+  const resolvedGrant = grantsMod.verifyRoleGrantV2(project.id, project.name, roleId, {
+    agentsDir: effectiveAgentsDir,
+    local: opts.local,
+  });
+  const perms = resolvedGrant.permissions;
+  const permEnv = runnerMod.buildPermissionEnv(perms);
+
   const modelProvider = process.env.PI_OPENSHELL_MODEL_PROVIDER || "pi-web-anthropic";
   await runnerMod.syncAnthropicProvider(modelProvider);
 
-  const providers = [...new Set([modelProvider, ...macPerms.flatMap((p) => p.providers)])];
-  const policyYaml = runnerMod.buildSandboxPolicy(macPerms);
-  const driverConfigJson = runnerMod.buildDriverConfig(macPerms);
-  const sandboxName = `role-i-${randomBytes(4).toString("hex")}`;
+  const providers = [...new Set([modelProvider, ...perms.flatMap((p) => p.providers)])];
+  const policyYaml = runnerMod.buildSandboxPolicy(perms);
+  const specHash = runnerMod.sandboxSpecHash({ image: opts.image, providers, policyYaml });
+  const sandboxName = opts.ephemeral
+    ? `rl-e-${randomBytes(4).toString("hex")}`
+    : runnerMod.roleSandboxName(project.name, roleId);
 
-  const dir = mkdtempSync(join(tmpdir(), "writ-openshell-"));
-  const policyFile = join(dir, "policy.yaml");
-  writeFileSync(policyFile, policyYaml, { mode: 0o600 });
-
-  const createArgs = ["sandbox", "create", "--name", sandboxName, "--from", opts.image];
-  for (const prov of providers) createArgs.push("--provider", prov);
-  if (driverConfigJson) createArgs.push("--driver-config-json", driverConfigJson);
-  createArgs.push("--policy", policyFile, "--", "/bin/sh", "-c", "sleep 86400");
-
+  const releaseLock = opts.ephemeral ? () => {} : runnerMod.acquireSandboxLock(sandboxName);
   reportPaneTrust(shortRole);
-  console.log(`\x1b[1;32m🔒 Starting OpenShell sandbox ${sandboxName}\x1b[0m`);
+  console.log(`\x1b[1;32m🔒 Preparing OpenShell sandbox ${sandboxName}\x1b[0m (${opts.ephemeral ? "ephemeral" : "persistent"})`);
   console.log(`   project:     ${project.name}`);
   console.log(`   role:        ${roleId} (${resolvedGrant.origin})`);
-  console.log(`   permissions: ${macPerms.map((p) => p.name).join(", ")}`);
+  console.log(`   permissions: ${perms.map((p) => p.name).join(", ")}`);
   console.log(`   providers:   ${providers.join(", ")}\n`);
 
-  const createProc = spawn("openshell", createArgs, { stdio: ["ignore", "pipe", "pipe"] });
-  let createErr = "";
-  createProc.stderr.on("data", (d) => { createErr += String(d); });
-  const createExited = new Promise((res) => createProc.on("exit", res));
-
   let cleaned = false;
-  function cleanup() {
+  function cleanupSync() {
     if (cleaned) return;
     cleaned = true;
     clearPaneTrust();
-    try { createProc.kill("SIGTERM"); } catch {}
     try {
-      console.log(`\n\x1b[2mCleaning up OpenShell sandbox ${sandboxName}…\x1b[0m`);
-      execFileSync("openshell", ["sandbox", "delete", sandboxName], { stdio: "ignore", timeout: 30_000 });
+      if (opts.ephemeral) {
+        console.log(`\n\x1b[2mDeleting ephemeral OpenShell sandbox ${sandboxName}…\x1b[0m`);
+        execFileSync("openshell", ["sandbox", "delete", sandboxName], { stdio: "ignore", timeout: 30_000 });
+      } else {
+        console.log(`\n\x1b[2mStopping persistent OpenShell sandbox ${sandboxName} (workspace preserved)…\x1b[0m`);
+        execFileSync("openshell", ["sandbox", "stop", sandboxName], { stdio: "ignore", timeout: 30_000 });
+      }
     } catch {}
-    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    releaseLock();
   }
 
-  process.on("SIGINT", () => { cleanup(); process.exit(130); });
-  process.on("SIGTERM", () => { cleanup(); process.exit(143); });
+  process.on("SIGINT", () => { cleanupSync(); process.exit(130); });
+  process.on("SIGTERM", () => { cleanupSync(); process.exit(143); });
 
   try {
-    await Promise.race([
-      waitForSandboxReady(sandboxName),
-      createExited.then((code) => {
-        if (code !== 0) throw new Error(`openshell sandbox create failed (rc=${code}): ${createErr.trim()}`);
-      }),
-    ]);
+    await runnerMod.ensurePersistentSandbox({
+      sandboxName,
+      project: project.name,
+      role: roleId,
+      image: opts.image,
+      providers,
+      policyYaml,
+      specHash,
+      fresh: opts.fresh,
+      ephemeral: opts.ephemeral,
+      onStatus(msg) {
+        console.log(`\x1b[2m${msg}\x1b[0m`);
+      },
+    });
 
     const roleB64 = Buffer.from(roleId, "utf8").toString("base64");
     const projB64 = Buffer.from(project.name, "utf8").toString("base64");
@@ -382,16 +669,15 @@ if (cmd === "run") {
       return `export ${k}="$(printf '%s' '${vB64}' | base64 -d)"`;
     });
 
-    const firstMount = macPerms.flatMap((p) => p.mounts)[0]?.target;
-    const cdLine = firstMount ? `cd '${firstMount}' 2>/dev/null || true` : "";
     const runCmd = opts.cmdArgs.length
       ? `exec ${opts.cmdArgs.map((a) => `'${a.replace(/'/g, "'\\''")}'`).join(" ")}`
       : `exec /app/node_modules/.bin/pi --no-session -e /app/server/extensions/openshell-oauth.js --provider anthropic --model '${opts.model}'`;
 
     const script = [
       "set -eu",
-      "mkdir -p /tmp/pi-agent",
+      "mkdir -p /tmp/pi-agent /sandbox",
       'cat > /tmp/pi-agent/auth.json <<\'EOF\'\n{"anthropic":{"type":"oauth","access":"sk-ant-oat01-openshell","refresh":"unused","expires":4102444800000}}\nEOF',
+      "export HOME=/sandbox",
       `export PI_ROLE="$(printf '%s' '${roleB64}' | base64 -d)"`,
       `export AGENT_ROLE="$PI_ROLE"`,
       `export AGENT_PROJECT="$(printf '%s' '${projB64}' | base64 -d)"`,
@@ -400,9 +686,9 @@ if (cmd === "run") {
       "export PI_ANTHROPIC_PLACEHOLDER_FILE=/tmp/pi-agent/placeholder",
       `export PS1='[🔒 ${shortRole}] \\w $ '`,
       ...envExports,
-      cdLine,
+      "cd /sandbox",
       runCmd,
-    ].filter(Boolean).join("\n");
+    ].join("\n");
 
     const execProc = spawn(
       "openshell",
@@ -410,11 +696,11 @@ if (cmd === "run") {
       { stdio: "inherit" },
     );
     const code = await new Promise((res) => execProc.on("exit", res));
-    cleanup();
+    cleanupSync();
     process.exit(code ?? 0);
   } catch (err) {
     console.error(`error: ${err.message}`);
-    cleanup();
+    cleanupSync();
     process.exit(1);
   }
 }
@@ -440,19 +726,13 @@ if (cmd === "list") {
     for (const [roleId, roleSpec] of Object.entries(pSpec.roles || {})) {
       const pins = Array.isArray(roleSpec) ? roleSpec : roleSpec.permissions || [];
       const names = pins.map((p) => p.slice(0, p.lastIndexOf("@")));
-      const targets = [];
       const providers = new Set();
       for (const n of names) {
         const d = res.catalog.get(n);
         if (!d) continue;
-        if (d.mac || (!d.mac && !d.web)) targets.push("mac");
-        if (d.web || (!d.mac && !d.web)) targets.push("web");
-        for (const pv of [...(d.providers || []), ...(d.mac?.providers || []), ...(d.web?.providers || [])]) {
-          providers.add(pv);
-        }
+        for (const pv of d.providers || []) providers.add(pv);
       }
-      const uniqueTargets = [...new Set(targets)].join("+") || "none";
-      console.log(`  ${proj} / ${roleId}  [${uniqueTargets}]`);
+      console.log(`  ${proj} / ${roleId}`);
       console.log(`    permissions: ${names.join(", ") || "(none)"}`);
       if (providers.size) console.log(`    openshell providers: ${[...providers].join(", ")}`);
     }
