@@ -54,7 +54,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("html_path", help="Path to generated standalone HTML deck")
     ap.add_argument("--screenshots", help="Optional directory to save Light & Dark screenshots of key slides")
-    ap.add_argument("--key-slides", default="1,2,3,4,6,7,10,12,17,last", help="Comma-separated 1-based slide numbers (or 'last') to screenshot")
+    ap.add_argument("--key-slides", default="1,3,4,5,7,8,9,11,12,last", help="Comma-separated 1-based slide numbers (or 'last') to screenshot")
     args = ap.parse_args()
 
     abs_path = os.path.abspath(args.html_path)

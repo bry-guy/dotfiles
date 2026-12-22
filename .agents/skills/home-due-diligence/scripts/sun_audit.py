@@ -132,7 +132,7 @@ def curl_retry(url, out_path, max_time=35, tries=3):
     last = None
     for i in range(tries):
         try:
-            subprocess.check_call(["curl", "-fsSL", "--max-time", str(max_time), url, "-o", out_path])
+            subprocess.check_call(["curl", "-4", "-fsSL", "--max-time", str(max_time), url, "-o", out_path])
             return
         except Exception as e:
             last = e
@@ -221,7 +221,7 @@ def main():
     dtm_far_tif = os.path.join(args.out_dir, "dtm_far.tif")
     u_far = "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?" + urllib.parse.urlencode({
         "bbox": f"{hcx - r_far},{hcy - r_far},{hcx + r_far},{hcy + r_far}",
-        "bboxSR": 3857, "imageSR": 3857, "size": "600,600", "format": "tiff", "pixelType": "F32", "f": "image"
+        "bboxSR": 3857, "imageSR": 3857, "size": "360,360", "format": "tiff", "pixelType": "F32", "f": "image"
     })
     curl_retry(u_far, dtm_far_tif, max_time=35, tries=3)
 
