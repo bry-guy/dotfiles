@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${YADM_HOOK_EXIT:-0}" -ne 0 ]; then
+  exit 0
+fi
+
+if [ -x "$HOME/script/user-services" ]; then
+  "$HOME/script/user-services" sync || true
+fi

@@ -204,6 +204,7 @@ Cross-platform background daemons and interval jobs are declared once in `~/.con
 - **macOS (`launchd`):** generates `~/Library/LaunchAgents/net.bryguy.<name>.plist` and loads/reloads via `launchctl` (unloading any service that does not match this host's platform/identity)
 - **Linux with `systemd --user`:** generates `~/.config/systemd/user/bryguy-<name>.service` (plus `.timer` for interval jobs) and enables via `systemctl --user enable --now` (disabling non-matching managed units)
 - **Headless containers without `systemd` (such as `tau`):** runs `~/script/user-services supervise` to manage matching daemons and interval jobs in one process
+- **Automatic sync on pull:** `~/.config/yadm/hooks/post_pull` (and `post_merge`) runs `~/script/user-services sync` automatically after every `yadm pull`
 
 ```sh
 ~/script/user-services list --all
