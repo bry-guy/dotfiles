@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import socket
+import subprocess
+import sys
+
+DEFAULT_MACHINE = os.environ.get("TAU_HERDR_MACHINE", "tau")
+
+
+def is_local_machine(machine: str) -> bool:
+    host = socket.gethostname()
+    return host == machine or host.startswith(f"{machine}-")
+
+
+def herdr_json(machine: str, *args: str) -> dict:
+    cmd = ["herdr"]
+    if not is_local_machine(machine):
+        cmd += ["--machine", machine]
+    cmd.extend(args)
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout).strip() or f"herdr exited {proc.returncode}"
+        raise SystemExit(msg)
+    return json.loads(proc.stdout or "{}").get("result", {})
+
+
+def resolve_workspace_id(machine: str, selector: str) -> str:
+    workspaces = herdr_json(machine, "workspace", "list").get("workspaces", [])
+    for ws in workspaces:
+        if ws.get("workspace_id") == selector:
+            return selector
+    matches = [ws for ws in workspaces if (ws.get("label") or "").lower() == selector.lower()]
+    if len(matches) == 1:
+        return matches[0]["workspace_id"]
+    if len(matches) > 1:
+        ids = ", ".join(ws["workspace_id"] for ws in matches)
+        raise SystemExit(f"multiple {machine} workspaces match {selector!r}: {ids}")
+    raise SystemExit(f"no {machine} workspace matching {selector!r}")
+
+
+def create_tab(machine: str, workspace: str | None, cwd: str | None, label: str | None) -> dict:
+    args = ["tab", "create", "--no-focus"]
+    if workspace:
+        args += ["--workspace", resolve_workspace_id(machine, workspace)]
+    if cwd:
+        args += ["--cwd", cwd]
+    if label:
+        args += ["--label", label]
+    return herdr_json(machine, *args)
+
+
+def attach_terminal(machine: str, terminal_id: str) -> int:
+    if is_local_machine(machine):
+        os.execvp("herdr", ["herdr", "terminal", "attach", terminal_id, "--takeover"])
+    remote_cmd = f"herdr terminal attach {shlex.quote(terminal_id)} --takeover"
+    os.execvp("ssh", ["ssh", "-t", machine, remote_cmd])
+
+
+def list_panes(machine: str) -> int:
+    workspaces = {w["workspace_id"]: w for w in herdr_json(machine, "workspace", "list").get("workspaces", [])}
+    tabs = {t["tab_id"]: t for t in herdr_json(machine, "tab", "list").get("tabs", [])}
+    panes = herdr_json(machine, "pane", "list").get("panes", [])
+    if not panes:
+        print(f"No panes running on {machine}.")
+        return 0
+    for p in panes:
+        ws = workspaces.get(p.get("workspace_id", ""), {})
+        tab = tabs.get(p.get("tab_id", ""), {})
+        tokens = p.get("tokens") or {}
+        ws_label = ws.get("label") or p.get("workspace_id", "")
+        tab_label = tab.get("label") or p.get("tab_id", "")
+        session = tokens.get("label") or p.get("agent") or "shell"
+        status = p.get("agent_status") or "-"
+        print(f"{p.get('pane_id', ''):8s} {ws_label:16s} {tab_label:24s} {session:18s} {status}")
+    return 0
+
+
+def find_pane_terminal(machine: str, target: str) -> str:
+    tabs = {t["tab_id"]: t for t in herdr_json(machine, "tab", "list").get("tabs", [])}
+    panes = herdr_json(machine, "pane", "list").get("panes", [])
+    needle = target.strip().lower()
+
+    for p in panes:
+        if target in (p.get("pane_id"), p.get("terminal_id"), p.get("tab_id")):
+            return p["terminal_id"]
+
+    exact: list[dict] = []
+    partial: list[dict] = []
+    for p in panes:
+        tokens = p.get("tokens") or {}
+        tab = tabs.get(p.get("tab_id", ""), {})
+        tab_num = str(tab.get("number", ""))
+        tab_label = (tab.get("label") or "").lower()
+        session = (tokens.get("session") or "").lower()
+        tok_label = (tokens.get("label") or "").lower()
+        title = (p.get("terminal_title_stripped") or "").lower()
+        if needle in (session, tok_label, tab_num, tab_label):
+            exact.append(p)
+        elif needle in tab_label or needle in session or needle in title:
+            partial.append(p)
+
+    matches = exact or partial
+    if len(matches) == 1:
+        return matches[0]["terminal_id"]
+    if len(matches) > 1:
+        lines = [f"multiple {machine} panes match {target!r}:"]
+        for p in matches:
+            tab = tabs.get(p.get("tab_id", ""), {})
+            lines.append(f"  {p.get('pane_id', '')}  {tab.get('label', '')}")
+        raise SystemExit("\n".join(lines))
+    raise SystemExit(f"no {machine} pane matching {target!r} (run 'tau ls' to list or 'tau new' to open one)")
+
+
+def usage() -> None:
+    print(
+        "\n".join([
+            "Usage: tau [options] [command]",
+            "",
+            "Commands:",
+            "  tau                     Create a new tab in tau's herdr server and attach",
+            "  tau new                 Same as bare 'tau'",
+            "  tau pi [pi-args...]     Create a new tau tab, launch pi, and attach",
+            "  tau ls | list           List panes/agents running on tau",
+            "  tau attach <target>     Attach to an existing tau pane (id, tab #, or name)",
+            "  tau <target>            Shorthand for 'tau attach <target>'",
+            "",
+            "Options:",
+            "  -w, --workspace <ws>    Target tau workspace id or label",
+            "  -c, --cwd <path>        Working directory for new tab",
+            "  -l, --label <text>      Initial tab label for new tab",
+            "  -m, --machine <name>    Saved herdr machine name (default: tau)",
+            "  -h, --help              Show this help",
+            "",
+            "Detach with Ctrl+B q (the session stays alive under tau in Herdr).",
+        ])
+    )
+
+
+def main(argv: list[str]) -> int:
+    machine = DEFAULT_MACHINE
+    workspace: str | None = None
+    cwd: str | None = None
+    label: str | None = None
+    rest: list[str] = []
+
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if rest and rest[0] == "pi":
+            rest.extend(argv[i:])
+            break
+        if arg in ("-h", "--help"):
+            usage()
+            return 0
+        if arg in ("-m", "--machine") and i + 1 < len(argv):
+            machine = argv[i + 1]
+            i += 2
+            continue
+        if arg in ("-w", "--workspace") and i + 1 < len(argv):
+            workspace = argv[i + 1]
+            i += 2
+            continue
+        if arg in ("-c", "--cwd") and i + 1 < len(argv):
+            cwd = argv[i + 1]
+            i += 2
+            continue
+        if arg in ("-l", "--label") and i + 1 < len(argv):
+            label = argv[i + 1]
+            i += 2
+            continue
+        if arg == "--":
+            rest.extend(argv[i + 1:])
+            break
+        if arg.startswith("-") and not rest:
+            raise SystemExit(f"unknown option: {arg} (run 'tau --help')")
+        rest.append(arg)
+        i += 1
+
+    if not rest or rest[0] == "new":
+        created = create_tab(machine, workspace, cwd, label)
+        return attach_terminal(machine, created["root_pane"]["terminal_id"])
+
+    cmd = rest[0]
+    if cmd in ("ls", "list"):
+        return list_panes(machine)
+
+    if cmd == "pi":
+        created = create_tab(machine, workspace, cwd, label)
+        pane_id = created["root_pane"]["pane_id"]
+        term_id = created["root_pane"]["terminal_id"]
+        pi_cmd = "pi" if len(rest) == 1 else "pi " + " ".join(shlex.quote(a) for a in rest[1:])
+        herdr_json(machine, "pane", "run", pane_id, pi_cmd)
+        return attach_terminal(machine, term_id)
+
+    if cmd == "attach":
+        if len(rest) != 2:
+            raise SystemExit("usage: tau attach <target>")
+        term_id = find_pane_terminal(machine, rest[1])
+        return attach_terminal(machine, term_id)
+
+    if len(rest) == 1:
+        term_id = find_pane_terminal(machine, cmd)
+        return attach_terminal(machine, term_id)
+
+    raise SystemExit(f"unknown command: {' '.join(rest)} (run 'tau --help')")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
