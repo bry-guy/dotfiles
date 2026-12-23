@@ -200,16 +200,17 @@ The installed agent starts the Pi-managed broker and derives its paths from `$HO
 
 ### User background services
 
-Cross-platform background daemons and interval jobs are declared once in `~/.config/user-services/services.toml` and managed by `~/script/user-services`:
-- **macOS (`launchd`):** generates `~/Library/LaunchAgents/net.bryguy.<name>.plist` and loads/reloads via `launchctl`
-- **Linux with `systemd --user`:** generates `~/.config/systemd/user/bryguy-<name>.service` (plus `.timer` for interval jobs) and enables via `systemctl --user enable --now`
+Cross-platform background daemons and interval jobs are declared once in `~/.config/user-services/services.toml` (scoped by `platforms`, `identities` from `~/.config/dotfiles/identity-profile` / `yadm local.class` for `personal` vs `work`, and executable `requires`) and managed by `~/script/user-services`:
+- **macOS (`launchd`):** generates `~/Library/LaunchAgents/net.bryguy.<name>.plist` and loads/reloads via `launchctl` (unloading any service that does not match this host's platform/identity)
+- **Linux with `systemd --user`:** generates `~/.config/systemd/user/bryguy-<name>.service` (plus `.timer` for interval jobs) and enables via `systemctl --user enable --now` (disabling non-matching managed units)
 - **Headless containers without `systemd` (such as `tau`):** runs `~/script/user-services supervise` to manage matching daemons and interval jobs in one process
 
 ```sh
 ~/script/user-services list --all
+~/script/user-services list --all --identity work
 ~/script/user-services sync
 ~/script/user-services status
-~/script/user-services render --backend systemd --platform linux
+~/script/user-services render --backend systemd --platform linux --identity work
 ```
 
 ### herdr tab names

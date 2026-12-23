@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 CONFIG_PATH = Path.home() / ".config" / "user-services" / "services.toml"
+IDENTITY_PATH = Path.home() / ".config" / "dotfiles" / "identity-profile"
 LAUNCHD_DIR = Path.home() / "Library" / "LaunchAgents"
 SYSTEMD_DIR = Path.home() / ".config" / "systemd" / "user"
 LOG_DIR = Path.home() / "log"
@@ -75,6 +76,7 @@ class ServiceSpec:
     command: list[str]
     kind: str
     platforms: list[str]
+    identities: list[str] = field(default_factory=list)
     requires: list[str] = field(default_factory=list)
     interval_seconds: int = 0
     wait_for_socket: str = ""
@@ -114,6 +116,7 @@ class ServiceSpec:
             command=cmd,
             kind=kind,
             platforms=[str(x) for x in raw.get("platforms", [])],
+            identities=[str(x) for x in raw.get("identities", [])],
             requires=[str(x) for x in raw.get("requires", [])],
             interval_seconds=interval,
             wait_for_socket=str(raw.get("wait_for_socket", "")),
@@ -163,6 +166,22 @@ def detect_platforms(override: str | None = None) -> set[str]:
     return tags
 
 
+def detect_identity(override: str | None = None) -> str:
+    if override:
+        return override
+    if IDENTITY_PATH.is_file():
+        val = IDENTITY_PATH.read_text(encoding="utf-8").strip()
+        if val:
+            return val
+    if shutil.which("yadm"):
+        proc = subprocess.run(["yadm", "config", "local.class"], capture_output=True, text=True)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    if os.environ.get("WORK") == "1":
+        return "work"
+    return ""
+
+
 def detect_backend(override: str | None = None) -> str:
     if override:
         return override
@@ -187,9 +206,15 @@ def expand_home_for_shell(arg: str) -> str:
     return shlex.quote(arg)
 
 
-def check_applicable(spec: ServiceSpec, platforms: set[str], search_path: str) -> tuple[bool, str]:
+def check_applicable(spec: ServiceSpec, platforms: set[str], identity: str, search_path: str) -> tuple[bool, str]:
     if spec.platforms and not (set(spec.platforms) & platforms):
         return False, f"platform ({','.join(spec.platforms)})"
+    if spec.identities:
+        if identity:
+            if identity not in spec.identities:
+                return False, f"identity ({','.join(spec.identities)})"
+        elif not {"personal", "work"}.issubset(set(spec.identities)):
+            return False, f"identity ({','.join(spec.identities)})"
     for req in spec.requires:
         if "/" in req or req.startswith("~"):
             path = Path(os.path.expanduser(req))
@@ -365,16 +390,17 @@ def select_services(all_services: list[ServiceSpec], names: list[str]) -> list[S
 def cmd_list(args: argparse.Namespace) -> int:
     services = select_services(load_services(Path(args.config)), args.names)
     platforms = detect_platforms(args.platform)
+    identity = detect_identity(args.identity)
     backend = detect_backend(args.backend)
     search_path = runtime_search_path("darwin" if "darwin" in platforms else "linux")
-    print(f"backend={backend} platforms={','.join(sorted(platforms))}")
+    print(f"backend={backend} platforms={','.join(sorted(platforms))} identity={identity or 'unset'}")
     for spec in services:
-        ok, reason = check_applicable(spec, platforms, search_path)
+        ok, reason = check_applicable(spec, platforms, identity, search_path)
         if not ok and not args.all:
             continue
         sched = f"every {spec.interval_seconds}s" if spec.kind == "interval" else "daemon"
         state = "active-match" if ok else f"skip ({reason})"
-        print(f"  {spec.name:18s} {sched:12s} {state:26s} {spec.description}")
+        print(f"  {spec.name:18s} {sched:12s} {state:30s} {spec.description}")
     return 0
 
 
@@ -384,12 +410,13 @@ def cmd_render(args: argparse.Namespace) -> int:
     if backend not in ("launchd", "systemd"):
         raise SystemExit(f"render requires --backend launchd or systemd (got {backend})")
     platforms = detect_platforms(args.platform)
+    identity = detect_identity(args.identity)
     search_path = runtime_search_path("darwin" if backend == "launchd" else "linux")
     out_dir = Path(args.out_dir) if args.out_dir else None
 
     for spec in services:
         if not args.all:
-            ok, _ = check_applicable(spec, platforms, search_path)
+            ok, _ = check_applicable(spec, platforms, identity, search_path)
             if not ok:
                 continue
         if backend == "launchd":
@@ -410,6 +437,7 @@ def cmd_render(args: argparse.Namespace) -> int:
 def cmd_sync(args: argparse.Namespace) -> int:
     services = select_services(load_services(Path(args.config)), args.names)
     platforms = detect_platforms(args.platform)
+    identity = detect_identity(args.identity)
     backend = detect_backend(args.backend)
     search_path = runtime_search_path("darwin" if "darwin" in platforms else "linux")
     LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -417,20 +445,26 @@ def cmd_sync(args: argparse.Namespace) -> int:
     applicable: list[ServiceSpec] = []
     skipped: list[tuple[ServiceSpec, str]] = []
     for spec in services:
-        ok, reason = check_applicable(spec, platforms, search_path)
+        ok, reason = check_applicable(spec, platforms, identity, search_path)
         if ok:
             applicable.append(spec)
         else:
             skipped.append((spec, reason))
 
     if backend == "launchd":
+        uid = os.getuid()
         for spec in applicable:
             plist_path = LAUNCHD_DIR / f"{spec.launchd_label}.plist"
             changed = write_if_changed(plist_path, render_launchd_plist(spec))
             action = launchd_apply(spec, changed)
             print(f"launchd {spec.name}: {action} ({plist_path})")
         for spec, reason in skipped:
-            print(f"skip    {spec.name}: {reason}")
+            plist_path = LAUNCHD_DIR / f"{spec.launchd_label}.plist"
+            if launchd_is_loaded(spec.launchd_label):
+                subprocess.run(["launchctl", "bootout", f"gui/{uid}/{spec.launchd_label}"], capture_output=True)
+                print(f"launchd {spec.name}: unloaded ({reason})")
+            else:
+                print(f"skip    {spec.name}: {reason}")
         return 0
 
     if backend == "systemd":
@@ -451,7 +485,12 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 action = "enabled"
             print(f"systemd {spec.name}: {action} ({spec.systemd_unit})")
         for spec, reason in skipped:
-            print(f"skip    {spec.name}: {reason}")
+            unit_path = SYSTEMD_DIR / spec.systemd_unit
+            if unit_path.exists():
+                subprocess.run(["systemctl", "--user", "disable", "--now", spec.systemd_unit], capture_output=True)
+                print(f"systemd {spec.name}: disabled ({reason})")
+            else:
+                print(f"skip    {spec.name}: {reason}")
         return 0
 
     names = ", ".join(s.name for s in applicable) or "none"
@@ -489,11 +528,12 @@ def cmd_control(args: argparse.Namespace, action: str) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     services = select_services(load_services(Path(args.config)), args.names)
     platforms = detect_platforms(args.platform)
+    identity = detect_identity(args.identity)
     backend = detect_backend(args.backend)
     search_path = runtime_search_path("darwin" if "darwin" in platforms else "linux")
-    print(f"backend={backend}")
+    print(f"backend={backend} identity={identity or 'unset'}")
     for spec in services:
-        ok, reason = check_applicable(spec, platforms, search_path)
+        ok, reason = check_applicable(spec, platforms, identity, search_path)
         if not ok:
             print(f"  {spec.name:18s} skipped ({reason})")
             continue
@@ -553,8 +593,9 @@ def socket_ready(path_str: str) -> bool:
 def cmd_supervise(args: argparse.Namespace) -> int:
     services = select_services(load_services(Path(args.config)), args.names)
     platforms = detect_platforms(args.platform)
+    identity = detect_identity(args.identity)
     search_path = runtime_search_path("darwin" if "darwin" in platforms else "linux")
-    applicable = [s for s in services if check_applicable(s, platforms, search_path)[0]]
+    applicable = [s for s in services if check_applicable(s, platforms, identity, search_path)[0]]
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     if not applicable:
         print("user-services supervise: no applicable services", flush=True)
@@ -638,11 +679,13 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--config", default=argparse.SUPPRESS)
     common.add_argument("--backend", choices=["launchd", "systemd", "supervise"], default=argparse.SUPPRESS)
     common.add_argument("--platform", choices=["darwin", "linux", "linux-desktop", "linux-headless"], default=argparse.SUPPRESS)
+    common.add_argument("--identity", choices=["personal", "work"], default=argparse.SUPPRESS)
 
     parser = argparse.ArgumentParser(prog="user-services")
     parser.add_argument("--config", default=str(CONFIG_PATH))
     parser.add_argument("--backend", choices=["launchd", "systemd", "supervise"])
     parser.add_argument("--platform", choices=["darwin", "linux", "linux-desktop", "linux-headless"])
+    parser.add_argument("--identity", choices=["personal", "work"])
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_list = sub.add_parser("list", parents=[common])
