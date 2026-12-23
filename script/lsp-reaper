@@ -29,9 +29,12 @@ for pid, (ppid, _, args) in procs.items():
     if ppid not in procs or not LSP & {os.path.basename(a) for a in args.split()[:2]}:
         continue
     _, tty, parent = procs[ppid]
-    if not re.match(r"(\S*/)?claude\b", parent) or tty == "??":
+    if not re.match(r"(\S*/)?claude\b", parent) or tty in ("?", "??"):
         continue  # not a Claude session's, or no terminal to tell idleness by
-    idle = time.time() - os.stat(f"/dev/{tty}").st_atime  # a terminal's access time is its last input
+    try:
+        idle = time.time() - os.stat(f"/dev/{tty}").st_atime  # a terminal's access time is its last input
+    except OSError:
+        continue
     if idle < IDLE:
         continue
     print(f"{time.strftime('%F %T')} {tty} idle {idle / 3600:.1f}h: stopping {pid} {args[:100]}", flush=True)

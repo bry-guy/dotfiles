@@ -2,26 +2,22 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key>
-  <string>net.bryguy.theme-sync</string>
-
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/bash</string>
-    <string>-c</string>
-    <string>export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"; mkdir -p "$HOME/log"; exec "$HOME/script/theme-watch" &gt;&gt;"$HOME/log/theme-sync.log" 2&gt;&gt;"$HOME/log/theme-sync.err.log"</string>
-  </array>
-
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-  </dict>
-
-  <key>RunAtLoad</key>
-  <true/>
-
-  <key>KeepAlive</key>
-  <true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>net.bryguy.theme-sync</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<string>export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"; mkdir -p "$HOME/log"; exec "$HOME/"script/theme-watch &gt;&gt;"$HOME/log/theme-sync.log" 2&gt;&gt;"$HOME/log/theme-sync.err.log"</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
 </dict>
 </plist>

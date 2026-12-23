@@ -1,0 +1,55 @@
+[services.herdr-tab-names]
+description = "Name herdr tabs and sidebar agent rows from session titles"
+command = ["~/script/herdr-tab-names"]
+kind = "daemon"
+platforms = ["darwin", "linux"]
+requires = ["herdr", "~/script/herdr-tab-names"]
+wait_for_socket = "~/.config/herdr/herdr.sock"
+log = "herdr-tab-names.log"
+err_log = "herdr-tab-names.err.log"
+
+[services.lsp-reaper]
+description = "Stop idle Claude Code language servers"
+command = ["~/script/lsp-reaper"]
+kind = "interval"
+interval_seconds = 600
+platforms = ["darwin", "linux"]
+requires = ["~/script/lsp-reaper"]
+log = "lsp-reaper.log"
+
+[services.orangeade]
+description = "Clipboard and browser URL server for remote SSH hosts"
+command = ["~/.local/bin/orangeade", "server"]
+kind = "daemon"
+platforms = ["darwin", "linux-desktop"]
+requires = ["~/.local/bin/orangeade"]
+log = "orangeade.log"
+
+[services.theme-sync]
+description = "Watch macOS appearance and display changes for theme sync"
+command = ["~/script/theme-watch"]
+kind = "daemon"
+platforms = ["darwin"]
+requires = ["dark-notify", "~/script/theme-watch"]
+log = "theme-sync.log"
+err_log = "theme-sync.err.log"
+
+[services.llama-embed]
+description = "Local Qwen3-Embedding llama-server on 127.0.0.1:8081 for mem"
+command = [
+  "llama-server",
+  "-hf", "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0",
+  "--embeddings",
+  "--pooling", "last",
+  "-c", "16384",
+  "-ub", "16384",
+  "-np", "1",
+  "--sleep-idle-seconds", "300",
+  "--host", "127.0.0.1",
+  "--port", "8081",
+]
+kind = "daemon"
+platforms = ["darwin", "linux-desktop"]
+requires = ["llama-server"]
+log = "llama-embed.log"
+err_log = "llama-embed.err.log"

@@ -1,0 +1,691 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import ast
+import os
+import plistlib
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+CONFIG_PATH = Path.home() / ".config" / "user-services" / "services.toml"
+LAUNCHD_DIR = Path.home() / "Library" / "LaunchAgents"
+SYSTEMD_DIR = Path.home() / ".config" / "systemd" / "user"
+LOG_DIR = Path.home() / "log"
+LABEL_PREFIX = "net.bryguy."
+UNIT_PREFIX = "bryguy-"
+
+DARWIN_DEFAULT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+LINUX_DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def parse_toml(text: str) -> dict:
+    try:
+        import tomllib
+        return tomllib.loads(text)
+    except ModuleNotFoundError:
+        pass
+
+    root: dict = {}
+    current = root
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        raw = lines[i].strip()
+        i += 1
+        if not raw or raw.startswith("#"):
+            continue
+        if raw.startswith("[") and raw.endswith("]"):
+            parts = [p.strip() for p in raw[1:-1].split(".")]
+            node = root
+            for part in parts:
+                node = node.setdefault(part, {})
+            current = node
+            continue
+        if "=" not in raw:
+            continue
+        key, val = raw.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        while val.startswith("[") and not val.endswith("]") and i < len(lines):
+            nxt = lines[i].strip()
+            i += 1
+            if nxt and not nxt.startswith("#"):
+                val += " " + nxt
+        if val in ("true", "false"):
+            parsed = val == "true"
+        else:
+            parsed = ast.literal_eval(val)
+        current[key] = parsed
+    return root
+
+
+@dataclass
+class ServiceSpec:
+    name: str
+    description: str
+    command: list[str]
+    kind: str
+    platforms: list[str]
+    requires: list[str] = field(default_factory=list)
+    interval_seconds: int = 0
+    wait_for_socket: str = ""
+    log: str = ""
+    err_log: str = ""
+
+    @property
+    def launchd_label(self) -> str:
+        return f"{LABEL_PREFIX}{self.name}"
+
+    @property
+    def systemd_base(self) -> str:
+        return f"{UNIT_PREFIX}{self.name}"
+
+    @property
+    def systemd_unit(self) -> str:
+        return f"{self.systemd_base}.timer" if self.kind == "interval" else f"{self.systemd_base}.service"
+
+    @property
+    def log_name(self) -> str:
+        return self.log or f"{self.name}.log"
+
+    @classmethod
+    def from_dict(cls, name: str, raw: dict) -> "ServiceSpec":
+        kind = str(raw.get("kind", "daemon"))
+        if kind not in ("daemon", "interval"):
+            raise ValueError(f"service {name}: unsupported kind {kind!r}")
+        cmd = [str(x) for x in raw.get("command", [])]
+        if not cmd:
+            raise ValueError(f"service {name}: command is required")
+        interval = int(raw.get("interval_seconds", 0))
+        if kind == "interval" and interval <= 0:
+            raise ValueError(f"service {name}: interval_seconds must be > 0")
+        return cls(
+            name=name,
+            description=str(raw.get("description", name)),
+            command=cmd,
+            kind=kind,
+            platforms=[str(x) for x in raw.get("platforms", [])],
+            requires=[str(x) for x in raw.get("requires", [])],
+            interval_seconds=interval,
+            wait_for_socket=str(raw.get("wait_for_socket", "")),
+            log=str(raw.get("log", "")),
+            err_log=str(raw.get("err_log", "")),
+        )
+
+
+def load_services(config_path: Path = CONFIG_PATH) -> list[ServiceSpec]:
+    data = parse_toml(config_path.read_text(encoding="utf-8"))
+    raw_services = data.get("services", {})
+    return [ServiceSpec.from_dict(name, spec) for name, spec in raw_services.items()]
+
+
+def runtime_search_path(os_name: str | None = None) -> str:
+    home = str(Path.home())
+    target_os = os_name or ("darwin" if sys.platform == "darwin" else "linux")
+    base = DARWIN_DEFAULT_PATH if target_os == "darwin" else LINUX_DEFAULT_PATH
+    prefix = f"{home}/.local/share/mise/shims:{home}/.local/bin"
+    current = os.environ.get("PATH", "")
+    parts = [p for p in (prefix + ":" + current + ":" + base).split(":") if p]
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            ordered.append(p)
+    return ":".join(ordered)
+
+
+def detect_platforms(override: str | None = None) -> set[str]:
+    if override:
+        if override == "darwin":
+            return {"darwin"}
+        if override == "linux-desktop":
+            return {"linux", "linux-desktop"}
+        if override in ("linux", "linux-headless"):
+            return {"linux", "linux-headless"}
+        raise ValueError(f"unknown platform override: {override}")
+    if sys.platform == "darwin":
+        return {"darwin"}
+    tags = {"linux"}
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_CURRENT_DESKTOP"):
+        tags.add("linux-desktop")
+    else:
+        tags.add("linux-headless")
+    return tags
+
+
+def detect_backend(override: str | None = None) -> str:
+    if override:
+        return override
+    if sys.platform == "darwin":
+        return "launchd"
+    if shutil.which("systemctl"):
+        proc = subprocess.run(
+            ["systemctl", "--user", "show-environment"],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            return "systemd"
+    return "supervise"
+
+
+def expand_home_for_shell(arg: str) -> str:
+    if arg == "~":
+        return '"$HOME"'
+    if arg.startswith("~/"):
+        return '"$HOME/"' + shlex.quote(arg[2:])
+    return shlex.quote(arg)
+
+
+def check_applicable(spec: ServiceSpec, platforms: set[str], search_path: str) -> tuple[bool, str]:
+    if spec.platforms and not (set(spec.platforms) & platforms):
+        return False, f"platform ({','.join(spec.platforms)})"
+    for req in spec.requires:
+        if "/" in req or req.startswith("~"):
+            path = Path(os.path.expanduser(req))
+            if not (path.is_file() and os.access(path, os.X_OK)):
+                return False, f"missing {req}"
+        else:
+            if shutil.which(req, path=search_path) is None:
+                return False, f"missing {req}"
+    return True, "ok"
+
+
+def build_shell_exec(spec: ServiceSpec, include_path_export: bool, redirect_logs: bool) -> str:
+    parts: list[str] = []
+    if include_path_export:
+        parts.append('export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"')
+    parts.append('mkdir -p "$HOME/log"')
+    cmd = " ".join(expand_home_for_shell(arg) for arg in spec.command)
+    if redirect_logs:
+        out_log = f'"$HOME/log/{spec.log_name}"'
+        if spec.err_log:
+            err_log = f'"$HOME/log/{spec.err_log}"'
+            redir = f">>{out_log} 2>>{err_log}"
+        else:
+            redir = f">>{out_log} 2>&1"
+        parts.append(f"exec {cmd} {redir}")
+    else:
+        parts.append(f"exec {cmd}")
+    return "; ".join(parts)
+
+
+def render_launchd_plist(spec: ServiceSpec) -> bytes:
+    payload: dict = {
+        "Label": spec.launchd_label,
+        "ProgramArguments": [
+            "/bin/bash",
+            "-c",
+            build_shell_exec(spec, include_path_export=True, redirect_logs=True),
+        ],
+        "EnvironmentVariables": {
+            "PATH": DARWIN_DEFAULT_PATH,
+        },
+        "RunAtLoad": True,
+    }
+    if spec.kind == "daemon":
+        payload["KeepAlive"] = True
+    else:
+        payload["StartInterval"] = spec.interval_seconds
+    return plistlib.dumps(payload, sort_keys=True)
+
+
+def systemd_quote(arg: str) -> str:
+    if arg == "~":
+        return "%h"
+    if arg.startswith("~/"):
+        arg = "%h/" + arg[2:]
+    escaped = arg.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$")
+    if any(ch.isspace() or ch in '"\'\\' for ch in arg):
+        return f'"{escaped}"'
+    return escaped
+
+
+def render_systemd_exec(cmd: list[str]) -> str:
+    argv = list(cmd)
+    if not argv[0].startswith("/") and not argv[0].startswith("~"):
+        argv = ["/usr/bin/env", *argv]
+    return " ".join(systemd_quote(a) for a in argv)
+
+
+def render_systemd_units(spec: ServiceSpec) -> dict[str, str]:
+    env_path = f"%h/.local/share/mise/shims:%h/.local/bin:{LINUX_DEFAULT_PATH}"
+    exec_start = render_systemd_exec(spec.command)
+    err_log = spec.err_log or spec.log_name
+    if spec.kind == "daemon":
+        service_text = "\n".join([
+            "[Unit]",
+            f"Description={spec.description}",
+            "After=default.target",
+            "",
+            "[Service]",
+            "Type=simple",
+            f'Environment="PATH={env_path}"',
+            "ExecStartPre=/bin/mkdir -p %h/log",
+            f"ExecStart={exec_start}",
+            f"StandardOutput=append:%h/log/{spec.log_name}",
+            f"StandardError=append:%h/log/{err_log}",
+            "Restart=always",
+            "RestartSec=2",
+            "",
+            "[Install]",
+            "WantedBy=default.target",
+            "",
+        ])
+        return {f"{spec.systemd_base}.service": service_text}
+
+    service_text = "\n".join([
+        "[Unit]",
+        f"Description={spec.description}",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        f'Environment="PATH={env_path}"',
+        "ExecStartPre=/bin/mkdir -p %h/log",
+        f"ExecStart={exec_start}",
+        f"StandardOutput=append:%h/log/{spec.log_name}",
+        f"StandardError=append:%h/log/{err_log}",
+        "",
+    ])
+    timer_text = "\n".join([
+        "[Unit]",
+        f"Description={spec.description} timer",
+        "",
+        "[Timer]",
+        "OnBootSec=60s",
+        f"OnUnitActiveSec={spec.interval_seconds}s",
+        f"Unit={spec.systemd_base}.service",
+        "",
+        "[Install]",
+        "WantedBy=timers.target",
+        "",
+    ])
+    return {
+        f"{spec.systemd_base}.service": service_text,
+        f"{spec.systemd_base}.timer": timer_text,
+    }
+
+
+def write_if_changed(path: Path, content: bytes) -> bool:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_bytes() == content:
+        return False
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp.write_bytes(content)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+    return True
+
+
+def launchd_is_loaded(label: str) -> bool:
+    proc = subprocess.run(
+        ["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+        capture_output=True,
+        text=True,
+    )
+    return proc.returncode == 0
+
+
+def launchd_apply(spec: ServiceSpec, changed: bool) -> str:
+    uid = os.getuid()
+    plist_path = LAUNCHD_DIR / f"{spec.launchd_label}.plist"
+    loaded = launchd_is_loaded(spec.launchd_label)
+    if loaded and not changed:
+        return "unchanged"
+    if loaded:
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist_path)], capture_output=True)
+    proc = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_path)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        ks = subprocess.run(["launchctl", "kickstart", "-k", f"gui/{uid}/{spec.launchd_label}"], capture_output=True, text=True)
+        if ks.returncode != 0:
+            raise RuntimeError(f"launchctl bootstrap failed for {spec.launchd_label}: {proc.stderr.strip() or ks.stderr.strip()}")
+    return "reloaded" if loaded else "loaded"
+
+
+def select_services(all_services: list[ServiceSpec], names: list[str]) -> list[ServiceSpec]:
+    if not names:
+        return all_services
+    by_name = {s.name: s for s in all_services}
+    missing = [n for n in names if n not in by_name]
+    if missing:
+        raise SystemExit(f"unknown service(s): {', '.join(missing)}")
+    return [by_name[n] for n in names]
+
+
+def cmd_list(args: argparse.Namespace) -> int:
+    services = select_services(load_services(Path(args.config)), args.names)
+    platforms = detect_platforms(args.platform)
+    backend = detect_backend(args.backend)
+    search_path = runtime_search_path("darwin" if "darwin" in platforms else "linux")
+    print(f"backend={backend} platforms={','.join(sorted(platforms))}")
+    for spec in services:
+        ok, reason = check_applicable(spec, platforms, search_path)
+        if not ok and not args.all:
+            continue
+        sched = f"every {spec.interval_seconds}s" if spec.kind == "interval" else "daemon"
+        state = "active-match" if ok else f"skip ({reason})"
+        print(f"  {spec.name:18s} {sched:12s} {state:26s} {spec.description}")
+    return 0
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    services = select_services(load_services(Path(args.config)), args.names)
+    backend = args.backend or detect_backend()
+    if backend not in ("launchd", "systemd"):
+        raise SystemExit(f"render requires --backend launchd or systemd (got {backend})")
+    platforms = detect_platforms(args.platform)
+    search_path = runtime_search_path("darwin" if backend == "launchd" else "linux")
+    out_dir = Path(args.out_dir) if args.out_dir else None
+
+    for spec in services:
+        if not args.all:
+            ok, _ = check_applicable(spec, platforms, search_path)
+            if not ok:
+                continue
+        if backend == "launchd":
+            files = {f"{spec.launchd_label}.plist": render_launchd_plist(spec)}
+        else:
+            files = {k: v.encode("utf-8") for k, v in render_systemd_units(spec).items()}
+        for filename, content in files.items():
+            if out_dir is not None:
+                dest = out_dir / filename
+                changed = write_if_changed(dest, content)
+                print(f"{'wrote' if changed else 'unchanged'} {dest}")
+            else:
+                print(f"=== {filename} ===")
+                sys.stdout.write(content.decode("utf-8"))
+    return 0
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    services = select_services(load_services(Path(args.config)), args.names)
+    platforms = detect_platforms(args.platform)
+    backend = detect_backend(args.backend)
+    search_path = runtime_search_path("darwin" if "darwin" in platforms else "linux")
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+    applicable: list[ServiceSpec] = []
+    skipped: list[tuple[ServiceSpec, str]] = []
+    for spec in services:
+        ok, reason = check_applicable(spec, platforms, search_path)
+        if ok:
+            applicable.append(spec)
+        else:
+            skipped.append((spec, reason))
+
+    if backend == "launchd":
+        for spec in applicable:
+            plist_path = LAUNCHD_DIR / f"{spec.launchd_label}.plist"
+            changed = write_if_changed(plist_path, render_launchd_plist(spec))
+            action = launchd_apply(spec, changed)
+            print(f"launchd {spec.name}: {action} ({plist_path})")
+        for spec, reason in skipped:
+            print(f"skip    {spec.name}: {reason}")
+        return 0
+
+    if backend == "systemd":
+        changed_names: set[str] = set()
+        for spec in applicable:
+            for filename, text in render_systemd_units(spec).items():
+                dest = SYSTEMD_DIR / filename
+                if write_if_changed(dest, text.encode("utf-8")):
+                    changed_names.add(spec.name)
+        if changed_names:
+            subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+        for spec in applicable:
+            subprocess.run(["systemctl", "--user", "enable", "--now", spec.systemd_unit], check=True)
+            if spec.name in changed_names:
+                subprocess.run(["systemctl", "--user", "restart", spec.systemd_unit], check=True)
+                action = "reloaded"
+            else:
+                action = "enabled"
+            print(f"systemd {spec.name}: {action} ({spec.systemd_unit})")
+        for spec, reason in skipped:
+            print(f"skip    {spec.name}: {reason}")
+        return 0
+
+    names = ", ".join(s.name for s in applicable) or "none"
+    print(f"no systemd --user detected; use `~/script/user-services supervise` in containers (applicable: {names})")
+    return 0
+
+
+def cmd_control(args: argparse.Namespace, action: str) -> int:
+    services = select_services(load_services(Path(args.config)), args.names)
+    backend = detect_backend(args.backend)
+    if backend == "launchd":
+        uid = os.getuid()
+        for spec in services:
+            plist_path = LAUNCHD_DIR / f"{spec.launchd_label}.plist"
+            if action == "start":
+                if not plist_path.exists():
+                    write_if_changed(plist_path, render_launchd_plist(spec))
+                launchd_apply(spec, changed=False)
+            elif action == "stop":
+                subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist_path)], capture_output=True)
+            elif action == "restart":
+                if not plist_path.exists():
+                    write_if_changed(plist_path, render_launchd_plist(spec))
+                launchd_apply(spec, changed=True)
+            print(f"launchd {spec.name}: {action}")
+        return 0
+    if backend == "systemd":
+        for spec in services:
+            subprocess.run(["systemctl", "--user", action, spec.systemd_unit], check=True)
+            print(f"systemd {spec.name}: {action} ({spec.systemd_unit})")
+        return 0
+    raise SystemExit(f"{action} is only supported on launchd or systemd backends")
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    services = select_services(load_services(Path(args.config)), args.names)
+    platforms = detect_platforms(args.platform)
+    backend = detect_backend(args.backend)
+    search_path = runtime_search_path("darwin" if "darwin" in platforms else "linux")
+    print(f"backend={backend}")
+    for spec in services:
+        ok, reason = check_applicable(spec, platforms, search_path)
+        if not ok:
+            print(f"  {spec.name:18s} skipped ({reason})")
+            continue
+        if backend == "launchd":
+            proc = subprocess.run(
+                ["launchctl", "print", f"gui/{os.getuid()}/{spec.launchd_label}"],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0:
+                print(f"  {spec.name:18s} not loaded")
+                continue
+            pid = ""
+            state = "loaded"
+            for line in proc.stdout.splitlines():
+                s = line.strip()
+                if s.startswith("pid = "):
+                    pid = s.split("=", 1)[1].strip()
+                elif s.startswith("state = "):
+                    state = s.split("=", 1)[1].strip()
+            detail = f"{state} pid={pid}" if pid else state
+            print(f"  {spec.name:18s} {detail}")
+        elif backend == "systemd":
+            proc = subprocess.run(
+                ["systemctl", "--user", "is-active", spec.systemd_unit],
+                capture_output=True,
+                text=True,
+            )
+            state = proc.stdout.strip() or proc.stderr.strip() or "unknown"
+            print(f"  {spec.name:18s} {state} ({spec.systemd_unit})")
+        else:
+            needle = os.path.expanduser(spec.command[0])
+            proc = subprocess.run(["pgrep", "-f", needle], capture_output=True, text=True)
+            pids = [p for p in proc.stdout.split() if p.isdigit() and int(p) != os.getpid()]
+            state = f"running pid={','.join(pids)}" if pids else ("interval" if spec.kind == "interval" else "stopped")
+            print(f"  {spec.name:18s} {state}")
+    return 0
+
+
+def socket_ready(path_str: str) -> bool:
+    if not path_str:
+        return True
+    expanded = os.path.expanduser(path_str)
+    if not os.path.exists(expanded):
+        return False
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock.settimeout(1.0)
+        sock.connect(expanded)
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def cmd_supervise(args: argparse.Namespace) -> int:
+    services = select_services(load_services(Path(args.config)), args.names)
+    platforms = detect_platforms(args.platform)
+    search_path = runtime_search_path("darwin" if "darwin" in platforms else "linux")
+    applicable = [s for s in services if check_applicable(s, platforms, search_path)[0]]
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    if not applicable:
+        print("user-services supervise: no applicable services", flush=True)
+        return 0
+
+    stop_event = threading.Event()
+    children_lock = threading.Lock()
+    children: set[subprocess.Popen] = set()
+    env = dict(os.environ)
+    env["PATH"] = search_path
+
+    def terminate_all(_signum: int, _frame: object) -> None:
+        stop_event.set()
+        with children_lock:
+            for proc in list(children):
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+
+    signal.signal(signal.SIGTERM, terminate_all)
+    signal.signal(signal.SIGINT, terminate_all)
+
+    def open_logs(spec: ServiceSpec) -> tuple[object, object]:
+        out_f = open(LOG_DIR / spec.log_name, "ab")
+        if spec.err_log:
+            err_f = open(LOG_DIR / spec.err_log, "ab")
+        else:
+            err_f = out_f
+        return out_f, err_f
+
+    def run_once(spec: ServiceSpec) -> int:
+        argv = [os.path.expanduser(a) for a in spec.command]
+        out_f, err_f = open_logs(spec)
+        try:
+            proc = subprocess.Popen(argv, stdout=out_f, stderr=err_f, env=env)
+            with children_lock:
+                children.add(proc)
+            try:
+                return proc.wait()
+            finally:
+                with children_lock:
+                    children.discard(proc)
+        finally:
+            out_f.close()
+            if err_f is not out_f:
+                err_f.close()
+
+    def daemon_loop(spec: ServiceSpec) -> None:
+        while not stop_event.is_set():
+            if spec.wait_for_socket and not socket_ready(spec.wait_for_socket):
+                stop_event.wait(2.0)
+                continue
+            run_once(spec)
+            if not stop_event.is_set():
+                stop_event.wait(2.0)
+
+    def interval_loop(spec: ServiceSpec) -> None:
+        stop_event.wait(min(30.0, float(spec.interval_seconds)))
+        while not stop_event.is_set():
+            run_once(spec)
+            stop_event.wait(float(spec.interval_seconds))
+
+    threads: list[threading.Thread] = []
+    for spec in applicable:
+        target = daemon_loop if spec.kind == "daemon" else interval_loop
+        t = threading.Thread(target=target, args=(spec,), name=spec.name, daemon=True)
+        t.start()
+        threads.append(t)
+
+    print(f"user-services supervise: managing {', '.join(s.name for s in applicable)}", flush=True)
+    while not stop_event.is_set():
+        stop_event.wait(1.0)
+    for t in threads:
+        t.join(timeout=5.0)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", default=argparse.SUPPRESS)
+    common.add_argument("--backend", choices=["launchd", "systemd", "supervise"], default=argparse.SUPPRESS)
+    common.add_argument("--platform", choices=["darwin", "linux", "linux-desktop", "linux-headless"], default=argparse.SUPPRESS)
+
+    parser = argparse.ArgumentParser(prog="user-services")
+    parser.add_argument("--config", default=str(CONFIG_PATH))
+    parser.add_argument("--backend", choices=["launchd", "systemd", "supervise"])
+    parser.add_argument("--platform", choices=["darwin", "linux", "linux-desktop", "linux-headless"])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_list = sub.add_parser("list", parents=[common])
+    p_list.add_argument("--all", action="store_true")
+    p_list.add_argument("names", nargs="*")
+
+    p_render = sub.add_parser("render", parents=[common])
+    p_render.add_argument("--all", action="store_true")
+    p_render.add_argument("--out-dir")
+    p_render.add_argument("names", nargs="*")
+
+    p_sync = sub.add_parser("sync", parents=[common])
+    p_sync.add_argument("names", nargs="*")
+
+    p_status = sub.add_parser("status", parents=[common])
+    p_status.add_argument("names", nargs="*")
+
+    for act in ("start", "stop", "restart"):
+        p_act = sub.add_parser(act, parents=[common])
+        p_act.add_argument("names", nargs="+")
+
+    p_sup = sub.add_parser("supervise", parents=[common])
+    p_sup.add_argument("names", nargs="*")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.cmd == "list":
+        return cmd_list(args)
+    if args.cmd == "render":
+        return cmd_render(args)
+    if args.cmd == "sync":
+        return cmd_sync(args)
+    if args.cmd == "status":
+        return cmd_status(args)
+    if args.cmd in ("start", "stop", "restart"):
+        return cmd_control(args, args.cmd)
+    if args.cmd == "supervise":
+        return cmd_supervise(args)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

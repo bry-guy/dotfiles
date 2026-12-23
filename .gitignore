@@ -51,6 +51,9 @@ second-brain/**/*
 .claude/skills/migration-own-pr/
 
 
+.config/systemd/user/bryguy-*.service
+.config/systemd/user/bryguy-*.timer
+
 Library/**/*
 Music/**/*
 Movies/**/*

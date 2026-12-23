@@ -195,11 +195,6 @@ if [ -n "${OS_MAC:-}" ] && [ -n "$PROFILE" ]; then
 
     echo "Applying brew profile '$PROFILE'..."
     "$DOTFILES_DIR/script/brew-apply-profile" "$PROFILE"
-
-    if command -v dark-notify >/dev/null 2>&1 && [ -f "$HOME/Library/LaunchAgents/net.bryguy.theme-sync.plist" ]; then
-        echo "Enabling automatic theme sync launch agent..."
-        "$DOTFILES_DIR/script/theme-sync-enable"
-    fi
 fi
 
 # ===============================
@@ -223,6 +218,11 @@ if command -v mise >/dev/null 2>&1; then
     mise install --yes
 else
     echo "Warning: mise is not on PATH; skipping global CLI install." >&2
+fi
+
+if [ -x "$DOTFILES_DIR/script/user-services" ]; then
+    echo "Syncing user background services..."
+    "$DOTFILES_DIR/script/user-services" sync || true
 fi
 
 # ===============================

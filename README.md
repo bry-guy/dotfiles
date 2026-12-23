@@ -59,8 +59,8 @@ yadm bootstrap personal-linux   # or: yadm bootstrap work-linux
 ```
 
 Running `~/script/setup [profile]` does the following:
-- **macOS (`personal-macos`, `work-macos`):** installs Homebrew if needed, installs baseline and role Brew manifests (OS primitives, native libraries, services, GUI apps/casks), persists `~/.config/dotfiles/brew-profile`, enables `theme-sync` when `dark-notify` is installed, refreshes `yadm` alternates for the profile class, and runs `mise install` for shared global CLIs
-- **Linux (`personal-linux`, `work-linux`):** installs a minimal distro package base (`apt-get`/`dnf`/`yum` when root/sudo is available; skipped in non-root containers), installs user-local `mise`, `yadm`, and `antidote` (no Linuxbrew, no root required), sets `yadm local.class` and refreshes alternates (`~/.config/mise/conf.d/`), and runs `mise install`
+- **macOS (`personal-macos`, `work-macos`):** installs Homebrew if needed, installs baseline and role Brew manifests (OS primitives, native libraries, services, GUI apps/casks), persists `~/.config/dotfiles/brew-profile`, refreshes `yadm` alternates for the profile class, runs `mise install` for shared global CLIs, and syncs user services via `~/script/user-services sync` (`launchd`)
+- **Linux (`personal-linux`, `work-linux`):** installs a minimal distro package base (`apt-get`/`dnf`/`yum` when root/sudo is available; skipped in non-root containers), installs user-local `mise`, `yadm`, and `antidote` (no Linuxbrew, no root required), sets `yadm local.class` and refreshes alternates (`~/.config/mise/conf.d/`), runs `mise install`, and syncs user services via `~/script/user-services sync` (`systemd --user` when available; containers use `~/script/user-services supervise`)
 - bootstraps SSH `known_hosts` for `github.com`
 
 Running `~/script/setup` without a profile performs the OS baseline setup and `mise install` without selecting a role profile.
@@ -197,6 +197,20 @@ test ! -e "/tmp/cc-socks-$(id -u)/bridge.sock" &&
 ```
 
 The installed agent starts the Pi-managed broker and derives its paths from `$HOME` and the current UID. The tracked template doesn't start anything just because you pulled yadm. Reopen Pi and use `cc:<name>` to reach Claude.
+
+### User background services
+
+Cross-platform background daemons and interval jobs are declared once in `~/.config/user-services/services.toml` and managed by `~/script/user-services`:
+- **macOS (`launchd`):** generates `~/Library/LaunchAgents/net.bryguy.<name>.plist` and loads/reloads via `launchctl`
+- **Linux with `systemd --user`:** generates `~/.config/systemd/user/bryguy-<name>.service` (plus `.timer` for interval jobs) and enables via `systemctl --user enable --now`
+- **Headless containers without `systemd` (such as `tau`):** runs `~/script/user-services supervise` to manage matching daemons and interval jobs in one process
+
+```sh
+~/script/user-services list --all
+~/script/user-services sync
+~/script/user-services status
+~/script/user-services render --backend systemd --platform linux
+```
 
 ### herdr tab names
 
