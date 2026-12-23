@@ -12,8 +12,16 @@ DEFAULT_MACHINE = os.environ.get("TAU_HERDR_MACHINE", "tau")
 
 
 def is_local_machine(machine: str) -> bool:
+    if os.environ.get("TAU_HOSTNAME") == machine or os.environ.get("PI_SYNC_DEVICE_LABEL") == machine:
+        return True
     host = socket.gethostname()
-    return host == machine or host.startswith(f"{machine}-")
+    if host == machine:
+        return True
+    if os.environ.get("KUBERNETES_SERVICE_HOST") and host.startswith(f"{machine}-"):
+        suffix = host[len(machine) + 1:]
+        parts = suffix.split("-")
+        return len(parts) == 2 and all(len(p) >= 5 and p.isalnum() for p in parts)
+    return False
 
 
 def herdr_json(machine: str, *args: str) -> dict:
