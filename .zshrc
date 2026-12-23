@@ -36,10 +36,11 @@ fi
 # ===============================
 # Golang
 # ===============================
-if [ -n "$(command -v go)" ]; then
-    export GOPATH=$(go env GOPATH)
+if [ -n "$(command -v go)" ] && _gopath=$(go env GOPATH 2>/dev/null); then
+    export GOPATH=$_gopath
     export PATH="$GOPATH/bin:$PATH"
 fi
+unset _gopath
 
 # ===============================
 # Java

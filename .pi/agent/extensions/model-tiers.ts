@@ -7,10 +7,29 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type Level = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 const TIERS: Record<string, [string, Level][]> = {
-  // The ChatGPT Codex account only accepts gpt-6-luna, so advisor and subagent have no Codex step.
-  advisor: [["anthropic/claude-fable-5-2", "xhigh"], ["antigravity/gemini-4-neon", "xhigh"]],
-  subagent: [["anthropic/claude-haiku-5-5", "xhigh"], ["antigravity/gemini-4-hydrogen", "xhigh"]],
-  notary: [["anthropic/claude-haiku-5-5", "off"], ["antigravity/gemini-4-hydrogen", "off"], ["openai-codex/gpt-6-luna", "off"]],
+  // Provider priority: google-ai-ultra -> antigravity -> anthropic -> openai-codex.
+  // Cheap Gemini tiers use gemini-helium (falling back to antigravity/gemini-4-hydrogen until agy lists helium).
+  advisor: [
+    ["google-ai-ultra/gemini-4-carbon", "xhigh"],
+    ["google-ai-ultra/gemini-4-neon", "xhigh"],
+    ["antigravity/gemini-4-carbon", "xhigh"],
+    ["antigravity/gemini-4-neon", "xhigh"],
+    ["anthropic/claude-fable-5-2", "xhigh"],
+  ],
+  subagent: [
+    ["google-ai-ultra/gemini-helium", "xhigh"],
+    ["antigravity/gemini-helium", "xhigh"],
+    ["antigravity/gemini-4-hydrogen", "xhigh"],
+    ["anthropic/claude-haiku-5-5", "xhigh"],
+    ["openai-codex/gpt-6-luna", "high"],
+  ],
+  notary: [
+    ["google-ai-ultra/gemini-helium", "off"],
+    ["antigravity/gemini-helium", "off"],
+    ["antigravity/gemini-4-hydrogen", "off"],
+    ["anthropic/claude-haiku-5-5", "off"],
+    ["openai-codex/gpt-6-luna", "off"],
+  ],
 };
 
 // Shared by every pi process and subagent on this machine, so one 429 moves all of them along.

@@ -27,7 +27,7 @@
     "git:github.com/bry-guy/pi-secret-broker",
     "git:github.com/bry-guy/pi-redaction",
     "git:github.com/bry-guy/pi-antigravity-bridge",
-    "git:github.com/bry-guy/dms@9fe253165514fa737f411e61b2a13094386b09c5",
+    "git:github.com/bry-guy/dms@42ae440e57c20641fa43570a8b0f1b2badb7b14d",
     "git:github.com/bry-guy/mem"
   ],
   "editorPaddingX": 2,
@@ -49,6 +49,7 @@
     "antigravity/gemini-4-neon",
     "antigravity/gemini-4-carbon",
     "google-ai-ultra/gemini-4-neon",
+    "google-ai-ultra/gemini-helium",
     "google-ai-ultra/gemini-4-hydrogen",
     "google-ai-ultra/gemini-4-carbon",
     "openrouter/deepseek/deepseek-v4.1-flash-1214",
@@ -66,7 +67,7 @@
     },
     "fallbackModel": {
       "provider": "antigravity",
-      "id": "gemini-4-hydrogen",
+      "id": "gemini-helium",
       "thinking": "off"
     },
     "showWorkerNotifications": false,
@@ -74,7 +75,8 @@
     "debugLog": true
   },
   "extensions": [
-    "-builtin:mcp"
+    "-builtin:mcp",
+    "~/.pi/agent/git/github.com/bry-guy/pi-projects/src/openshell-runner.ts"
   ],
   "defaultTools": [
     "+codemode"
@@ -91,13 +93,13 @@
   },
   "extensionChangelogVersions": {
     "{\"source\":\"git:github.com/nicobailon/pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
-    "{\"source\":\"git:github.com/nicobailon/pi-web-access\",\"scope\":\"user\"}": "0.48.0",
+    "{\"source\":\"git:github.com/nicobailon/pi-web-access\",\"scope\":\"user\"}": "0.49.0",
     "{\"source\":\"npm:@narumitw/pi-lsp\",\"scope\":\"user\"}": "0.49.14",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.6.1",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.7.0",
     "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.9.0",
     "{\"source\":\"npm:@gotgenes/pi-subagents\",\"scope\":\"user\"}": "27.0.0",
     "{\"source\":\"git:github.com/bry-guy/pi-secret-broker\",\"scope\":\"user\"}": "0.3.0",
-    "{\"source\":\"npm:@diegopetrucci/pi-fast\",\"scope\":\"user\"}": "0.1.14",
+    "{\"source\":\"npm:@diegopetrucci/pi-fast\",\"scope\":\"user\"}": "0.1.17",
     "{\"source\":\"git:github.com/bry-guy/pi-redaction\",\"scope\":\"user\"}": "0.1.0",
     "{\"source\":\"npm:@estebanforge/pi-antigravity-bridge@1.16.0\",\"scope\":\"user\"}": "1.16.0"
   },
