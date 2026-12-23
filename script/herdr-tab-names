@@ -1,9 +1,9 @@
 #!/usr/bin/python3
 """Names each herdr tab running an agent after its session title (cc:<title>), numbers every tab by its
-position ("2. cc:dx"), and reports per-pane trust metadata so the Herdr agents sidebar separates
-sandboxed OpenShell role sessions (`role 🔒 <role>`) from host admin agents (`admin π <session>`).
-Runs under launchd (~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist) and exits when herdr's server
-goes away, so launchd starts it again. ~/.zshrc (herdr_tab_name) names the other tabs."""
+position ("2. cc:dx"), reports per-pane trust metadata, and publishes per-workspace sidebar metadata
+($kind=project and $a1..$a15 agent rows) so the Spaces sidebar shows each workspace with its agents
+underneath. Runs under launchd (~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist) and exits when
+herdr's server goes away, so launchd starts it again. ~/.zshrc (herdr_tab_name) names the other tabs."""
 import json
 import os
 import re
@@ -14,9 +14,23 @@ import sys
 import time
 
 SOCKET = os.path.expanduser("~/.config/herdr/herdr.sock")
+PROJECTS_DIR = os.path.expanduser(os.environ.get("PI_PROJECTS_DIR", "~/.pi/agent/pi-projects"))
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 POSITION = re.compile(r"^\d+\. ")
-EVENTS = ("pane.updated", "pane.closed", "pane.exited", "tab.created", "tab.closed", "tab.moved", "tab.renamed")
+MAX_AGENT_SLOTS = 15
+EVENTS = (
+    "pane.updated",
+    "pane.closed",
+    "pane.exited",
+    "pane.moved",
+    "pane.agent_detected",
+    "tab.created",
+    "tab.closed",
+    "tab.moved",
+    "tab.renamed",
+    "workspace.created",
+    "workspace.renamed",
+)
 
 
 def herdr(*args):
@@ -37,10 +51,56 @@ def agent_parts(pane):
 
 
 last_labels = {}
+last_workspace_meta = {}
+
+
+def is_pi_project(ws_label, ws_panes):
+    if ws_label and os.path.isfile(os.path.join(PROJECTS_DIR, ws_label, "project.json")):
+        return True
+    prefix = PROJECTS_DIR.rstrip(os.sep) + os.sep
+    for p in ws_panes:
+        cwd = p.get("cwd") or ""
+        if cwd.startswith(prefix):
+            proj = cwd[len(prefix):].split(os.sep, 1)[0]
+            if proj and os.path.isfile(os.path.join(PROJECTS_DIR, proj, "project.json")):
+                return True
+    return False
+
+
+def format_agent_row(pane, tab_label_by_id):
+    tokens = pane.get("tokens") or {}
+    trust = tokens.get("trust", "")
+    is_role = trust in ("role", "openshell") or trust.startswith("🔒")
+    if not is_role and not pane.get("agent"):
+        return None
+
+    parts = agent_parts(pane)
+    if is_role:
+        role_name = tokens.get("role") or trust.removeprefix("🔒").strip()
+        role = f"🔒{role_name}" if role_name and role_name not in ("role", "openshell") else "🔒role"
+        prefix = tokens.get("prefix") or (parts[0] if parts else "")
+        title = tokens.get("session") or (parts[1] if parts else "") or POSITION.sub("", tab_label_by_id.get(pane["tab_id"], ""))
+        client_title = f"{prefix}:{title}" if prefix and title else (title or prefix)
+    else:
+        role = trust or "admin"
+        if parts:
+            prefix, title = parts
+        else:
+            agent = pane.get("agent") or ""
+            prefix = "π" if agent == "pi" else ("cc" if agent == "claude" else agent)
+            title = tokens.get("session") or POSITION.sub("", tab_label_by_id.get(pane["tab_id"], ""))
+        client_title = f"{prefix}:{title}" if prefix and title else (title or prefix)
+
+    return f"{role} {client_title}".strip()
 
 
 def sync():
     panes = herdr("pane", "list").get("panes", [])
+    tabs = herdr("tab", "list").get("tabs", [])
+    workspaces = herdr("workspace", "list").get("workspaces", [])
+    tab_label_by_id = {t["tab_id"]: t.get("label", "") for t in tabs}
+    tab_order = {t["tab_id"]: idx for idx, t in enumerate(tabs)}
+
     names = {}  # tab -> agent name; the focused agent wins when a tab has two, so they don't fight
     for pane in sorted(panes, key=lambda p: p.get("focused", False)):
         tokens = pane.get("tokens") or {}
@@ -49,6 +109,15 @@ def sync():
         if trust in ("role", "openshell") or trust.startswith("🔒"):
             session = tokens.get("session") or trust.removeprefix("🔒").strip()
             names[pane["tab_id"]] = f"🔒 {session}" if session else "🔒 role"
+            role_label = f"🔒:{session}" if session else "🔒:role"
+            cache_key = (role_label, trust)
+            if last_labels.get(pane["pane_id"]) != cache_key:
+                herdr(
+                    "pane", "report-metadata", pane["pane_id"],
+                    "--source", "custom:tab-names",
+                    "--token", f"label={role_label}",
+                )
+                last_labels[pane["pane_id"]] = cache_key
             continue
         if parts := agent_parts(pane):
             prefix, session = parts
@@ -67,11 +136,44 @@ def sync():
                 last_labels[pane["pane_id"]] = cache_key
 
     position = {}
-    for tab in herdr("tab", "list").get("tabs", []):  # in tab-bar order
+    for tab in tabs:  # in tab-bar order
         position[tab["workspace_id"]] = n = position.get(tab["workspace_id"], 0) + 1
         label = f"{n}. {names.get(tab['tab_id']) or POSITION.sub('', tab['label'])}"
         if tab["label"] != label:
             herdr("tab", "rename", tab["tab_id"], label)  # its tab.renamed event syncs again, finding nothing to do
+            tab_label_by_id[tab["tab_id"]] = label
+
+    panes_by_ws = {}
+    for p in panes:
+        panes_by_ws.setdefault(p["workspace_id"], []).append(p)
+
+    for ws in workspaces:
+        ws_id = ws["workspace_id"]
+        ws_panes = sorted(panes_by_ws.get(ws_id, []), key=lambda p: (tab_order.get(p["tab_id"], 9999), p["pane_id"]))
+        kind = "project" if is_pi_project(ws.get("label", ""), ws_panes) else ""
+        entries = [row for p in ws_panes if (row := format_agent_row(p, tab_label_by_id))]
+        entries = entries[:MAX_AGENT_SLOTS]
+        lines = tuple(
+            f"{'└' if i == len(entries) - 1 else '├'} {entry}"
+            for i, entry in enumerate(entries)
+        )
+        state = (kind, lines)
+        prev = last_workspace_meta.get(ws_id)
+        if prev == state:
+            continue
+
+        args = ["workspace", "report-metadata", ws_id, "--source", "custom:tab-names"]
+        if kind:
+            args += ["--token", f"kind={kind}"]
+        else:
+            args += ["--clear-token", "kind"]
+        for i, line in enumerate(lines, 1):
+            args += ["--token", f"a{i}={line}"]
+        prev_count = len(prev[1]) if prev else MAX_AGENT_SLOTS
+        for i in range(len(lines) + 1, prev_count + 1):
+            args += ["--clear-token", f"a{i}"]
+        herdr(*args)
+        last_workspace_meta[ws_id] = state
 
 
 try:

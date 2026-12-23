@@ -28,9 +28,30 @@ prompt_new_tab_name = false # the shell names tabs (~/.zshrc herdr_tab_name)
 sidebar_width = 39
 sidebar_max_width = 48
 
+[ui.sidebar.spaces]
+row_gap = 1
+rows = [
+  ["state_icon", { token = "workspace", bold = true, dim = false }, { token = "$kind", bold = false, dim = true }],
+  [{ token = "$a1", bold = false, dim = false }],
+  [{ token = "$a2", bold = false, dim = false }],
+  [{ token = "$a3", bold = false, dim = false }],
+  [{ token = "$a4", bold = false, dim = false }],
+  [{ token = "$a5", bold = false, dim = false }],
+  [{ token = "$a6", bold = false, dim = false }],
+  [{ token = "$a7", bold = false, dim = false }],
+  [{ token = "$a8", bold = false, dim = false }],
+  [{ token = "$a9", bold = false, dim = false }],
+  [{ token = "$a10", bold = false, dim = false }],
+  [{ token = "$a11", bold = false, dim = false }],
+  [{ token = "$a12", bold = false, dim = false }],
+  [{ token = "$a13", bold = false, dim = false }],
+  [{ token = "$a14", bold = false, dim = false }],
+  [{ token = "$a15", bold = false, dim = false }],
+]
+
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", { token = "$trust", bold = false, dim = true }, { token = "$prefix", bold = false, dim = false }, { token = "$session", bold = true, dim = false }], # no fg: an inline fg is one hex for both themes
+  ["state_icon", { token = "$trust", bold = false, dim = true }, { token = "$label", bold = true, dim = false }], # no fg: an inline fg is one hex for both themes
 ]
 
 # one-dark and one-light recoloured as Moonfly (dark) and Sunfly (light), switched with the appearance Ghostty reports
