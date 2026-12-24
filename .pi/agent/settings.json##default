@@ -95,7 +95,7 @@
     "{\"source\":\"git:github.com/nicobailon/pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
     "{\"source\":\"git:github.com/nicobailon/pi-web-access\",\"scope\":\"user\"}": "0.49.0",
     "{\"source\":\"npm:@narumitw/pi-lsp\",\"scope\":\"user\"}": "0.49.14",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.7.0",
+    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.8.0",
     "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.9.0",
     "{\"source\":\"npm:@gotgenes/pi-subagents\",\"scope\":\"user\"}": "27.0.0",
     "{\"source\":\"npm:@diegopetrucci/pi-fast\",\"scope\":\"user\"}": "0.1.17",
