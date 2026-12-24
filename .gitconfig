@@ -1,5 +1,8 @@
 [pull]
 		ff = only
+[user]
+		name = Bryan Smith
+		email = bryan@bry-guy.net
 [include]
 		path = ~/.gitconfig.identity.local
 		path = ~/.gitconfig.darwin

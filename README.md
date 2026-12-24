@@ -382,8 +382,8 @@ Inspect the current generated identity files:
 - `~/.ssh/git-personal.pub`
 - `~/.ssh/git-work.pub` (when available)
 
-Tracked git config includes:
-- `~/.gitconfig.identity.local` as the personal default
+Tracked git config sets the personal identity (`Bryan Smith <bryan@bry-guy.net>`) as the default on every machine, then includes:
+- `~/.gitconfig.identity.local` as an optional machine-local override (written by identity apply)
 - `~/.gitconfig.identity.work` for repos whose remote points at `lumora.ghe.com`
 
 Tracked SSH config includes `~/.ssh/config.identity` and uses the 1Password SSH agent.

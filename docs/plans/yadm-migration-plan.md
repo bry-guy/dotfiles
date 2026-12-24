@@ -228,11 +228,12 @@ That keeps the migration simple and observable.
 
 This mirrors the current include-based identity model:
 
+- tracked `.gitconfig` sets the personal identity (`Bryan Smith <bryan@bry-guy.net>`) as the default
 - tracked `.gitconfig` includes `~/.gitconfig.identity.local`
 - tracked `.gitconfig` conditionally includes `~/.gitconfig.identity.work`
 - tracked `.ssh/config` includes `~/.ssh/config.identity`
 
-Machines that do not provide those files simply do not activate those identities.
+Machines that do not provide those files fall back to the tracked personal identity and do not activate the work override.
 
 ---
 
