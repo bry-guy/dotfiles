@@ -10,10 +10,8 @@ const TIERS: Record<string, [string, Level][]> = {
   // Provider priority: google-ai-ultra -> antigravity -> anthropic -> openai-codex.
   advisor: [
     ["google-ai-ultra/gemini-4-carbon", "xhigh"],
-    ["google-ai-ultra/gemini-4-neon", "xhigh"],
     ["antigravity/gemini-4-carbon", "xhigh"],
-    ["antigravity/gemini-4-neon", "xhigh"],
-    ["anthropic/claude-fable-5-2", "xhigh"],
+    ["anthropic/claude-opus-5-6", "xhigh"],
   ],
   subagent: [
     ["google-ai-ultra/gemini-helium", "xhigh"],
