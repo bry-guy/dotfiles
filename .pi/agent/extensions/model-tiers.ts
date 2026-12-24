@@ -1,9 +1,10 @@
 // Virtual models tier/advisor, tier/subagent and tier/notary: each tries its models in order
 // and skips a model (or a whole provider) for a while after it hits a rate limit or quota error.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Box, Text } from "@earendil-works/pi-tui";
 
 type Level = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 const TIERS: Record<string, [string, Level][]> = {
@@ -123,6 +124,156 @@ function recordSuccess(key: string) {
 const keyOf = (m: { provider: string; id: string }) => `${m.provider}/${m.id}`;
 const isTierModel = (key: string) => Object.values(TIERS).some((t) => t.some(([k]) => k === key));
 const when = (at: number) => new Date(at).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+/** "in 3d 4h", "in 2h 5m", "in 12m". */
+function fromNow(at: number, now = Date.now()) {
+  let m = Math.max(1, Math.round((at - now) / 60_000));
+  const d = Math.floor(m / 1440);
+  m -= d * 1440;
+  const h = Math.floor(m / 60);
+  m -= h * 60;
+  return `in ${[d && `${d}d`, h && `${h}h`, !d && m && `${m}m`].filter(Boolean).join(" ")}`;
+}
+
+/** Turns a provider error into a short phrase for display. */
+export function why(reason = ""): string {
+  if (/monthly/i.test(reason)) return "monthly allowance used up";
+  if (/weekly/i.test(reason)) return "weekly allowance used up";
+  if (/daily/i.test(reason)) return "daily limit reached";
+  if (/\b5[- ]?h(ou)?r?\b|five[- ]hour/i.test(reason)) return "5-hour window used up";
+  if (ALLOWANCE.test(reason)) return "quota used up";
+  if (/overloaded|\b52[39]\b|\b503\b/i.test(reason)) return "provider overloaded";
+  if (LIMITED.test(reason)) return "rate limited";
+  return "unreachable or erroring";
+}
+
+type Status = {
+  key: string;
+  level: Level;
+  model?: any;
+  state: "ready" | "cooling" | "unavailable";
+  until?: number;
+  note?: string;
+};
+
+/** Where each tier model stands right now, in the tier's fallback order. */
+function statusOf(order: [string, Level][], registry: any, cooldowns: Record<string, Cooldown>, now = Date.now()): Status[] {
+  return order.map(([key, level]) => {
+    const slash = key.indexOf("/");
+    const model = registry.find(key.slice(0, slash), key.slice(slash + 1));
+    if (!model) return { key, level, state: "unavailable", note: "not in the model list" };
+    if (registry.hasConfiguredAuth?.(model) === false) return { key, level, model, state: "unavailable", note: "not logged in" };
+    const until = coolingUntil(cooldowns, key);
+    if (until <= now) return { key, level, model, state: "ready" };
+    const own = cooldowns[key]?.until ?? 0;
+    const blocking = (cooldowns[providerKey(key)]?.until ?? 0) >= own ? cooldowns[providerKey(key)] : cooldowns[key];
+    return { key, level, model, state: "cooling", until, note: why(blocking?.reason) };
+  });
+}
+
+/** The first ready model, or, when every usable model is cooling down, the one that frees up first. */
+const pick = (statuses: Status[]) => {
+  const usable = statuses.filter((s) => s.state !== "unavailable");
+  return usable.find((s) => s.state === "ready") ?? usable.sort((a, b) => (a.until ?? 0) - (b.until ?? 0))[0];
+};
+
+/** Names of agents and settings that route through each tier, e.g. { subagent: ["Explore", "general-purpose"] }. */
+function tierUsers(): Record<string, string[]> {
+  const users: Record<string, string[]> = {};
+  const add = (tier: string, who: string) => (users[tier] ??= []).includes(who) || users[tier].push(who);
+  const agentsDir = join(homedir(), ".pi/agent/agents");
+  try {
+    for (const file of readdirSync(agentsDir)) {
+      if (!file.endsWith(".md") || file.includes("##")) continue;
+      const tier = readFileSync(join(agentsDir, file), "utf8").match(/^model:\s*tier\/(\w+)/m)?.[1];
+      if (tier) add(tier, file.slice(0, -3));
+    }
+  } catch {}
+  try {
+    const walk = (v: any, top: string) => {
+      if (typeof v === "string") v.startsWith("tier/") && add(v.slice(5), top);
+      else if (v && typeof v === "object") {
+        if (v.provider === "tier" && typeof v.id === "string") add(v.id, top);
+        for (const child of Object.values(v)) walk(child, top);
+      }
+    };
+    const settings = JSON.parse(readFileSync(join(homedir(), ".pi/agent/settings.json"), "utf8"));
+    for (const [top, v] of Object.entries(settings)) walk(v, top);
+  } catch {}
+  try {
+    const advisor = JSON.parse(readFileSync(join(homedir(), ".config/rpiv-advisor/advisor.json"), "utf8"));
+    if (typeof advisor.modelKey === "string" && advisor.modelKey.startsWith("tier/")) add(advisor.modelKey.slice(5), "advisor tool");
+  } catch {}
+  return users;
+}
+
+// /tiers output goes into the transcript as a custom entry: it stays on screen and is never sent to the model.
+type Segment = [style: string, text: string];
+type Report = { title: string; lines: Segment[][] };
+const ENTRY = "model-tiers-report";
+const MARK: Record<Status["state"], Segment> = { ready: ["success", "✓"], cooling: ["warning", "⏸"], unavailable: ["error", "✗"] };
+const pad = (s: string, n: number) => s.padEnd(n);
+
+function showReport(registry: any): Report {
+  const cooldowns = read();
+  const now = Date.now();
+  const users = tierUsers();
+  const width = Math.max(...Object.values(TIERS).flat().map(([k]) => k.length));
+  const lines: Segment[][] = [];
+  for (const [id, order] of Object.entries(TIERS)) {
+    if (lines.length) lines.push([]);
+    lines.push([["accent", `tier/${id}`], ["dim", users[id]?.length ? `  used by ${users[id].join(", ")}` : "  not used by any agent or setting"]]);
+    const statuses = statusOf(order, registry, cooldowns, now);
+    const chosen = pick(statuses);
+    statuses.forEach((s, i) => {
+      const mark: Segment = s === chosen ? ["accent", "▶"] : MARK[s.state];
+      const detail: Segment =
+        s.state === "cooling" ? ["warning", `until ${when(s.until!)} (${fromNow(s.until!, now)}), ${s.note}`]
+        : s.state === "unavailable" ? ["error", s.note!]
+        : s === chosen ? ["accent", "in use"]
+        : ["dim", "ready"];
+      lines.push([["dim", `  ${i + 1} `], mark, ["text", ` ${pad(s.key, width)}  `], ["dim", `${pad(s.level, 7)} `], detail]);
+    });
+  }
+  lines.push([], [["dim", "▶ in use  ✓ ready  ⏸ cooling down  ✗ unavailable    /tiers current · /tiers reset [provider|provider/model]"]]);
+  return { title: "Model tiers", lines };
+}
+
+function currentReport(registry: any): Report {
+  const cooldowns = read();
+  const now = Date.now();
+  const lines: Segment[][] = [];
+  const width = Math.max(...Object.keys(TIERS).map((id) => id.length + 5));
+  for (const [id, order] of Object.entries(TIERS)) {
+    const chosen = pick(statusOf(order, registry, cooldowns, now));
+    const target: Segment = !chosen ? ["error", "no usable model"]
+      : chosen.state === "cooling" ? ["warning", `${chosen.key} (${chosen.level}), all cooling down; it frees up first`]
+      : ["text", `${chosen.key} (${chosen.level})`];
+    lines.push([["accent", `  ${pad(`tier/${id}`, width)}`], ["dim", " → "], target]);
+  }
+  const active = Object.entries(cooldowns).filter(([, v]) => v.until > now).sort((a, b) => a[1].until - b[1].until);
+  lines.push([], [["accent", active.length ? "Cooling down" : "Nothing is cooling down."]]);
+  const label = (k: string) => (k.endsWith("/*") ? `${k.slice(0, -2)} (all models)` : k);
+  const lw = Math.max(0, ...active.map(([k]) => label(k).length));
+  for (const [k, v] of active) {
+    lines.push([["text", `  ${pad(label(k), lw)}  `], ["warning", `until ${when(v.until)} (${fromNow(v.until, now)})`], ["dim", `  ${why(v.reason)}`]]);
+  }
+  return { title: "Model tiers in effect", lines };
+}
+
+function reset(target = "all"): Report {
+  const all = read();
+  const now = Date.now();
+  const hit = Object.keys(all).filter((k) => target === "all" || k === target || k.startsWith(`${target}/`));
+  const cleared = hit.filter((k) => all[k].until > now);
+  for (const k of hit) delete all[k];
+  write(all);
+  return {
+    title: "Model tiers reset",
+    lines: cleared.length
+      ? [[["text", `Cleared ${cleared.length} cooldown${cleared.length > 1 ? "s" : ""}: `], ["accent", cleared.join(", ")]], [["dim", "Strike counts reset too, so the next lockout starts at the short end of the ladder."]]]
+      : [[["dim", target === "all" ? "Nothing was cooling down." : `Nothing matching ${target} was cooling down.`]]],
+  };
+}
 
 // Background workers (observational memory, pi-summarize) call models outside the agent loop, so their
 // failures never reach route() or message_end. They report here instead; see Symbol.for("pi.model-cooldown").
@@ -148,18 +299,13 @@ export default function (pi: ExtensionAPI) {
         if (request.reason === "retry" && request.failed) {
           recordFailure(keyOf(request.failed.model), request.failed.message?.errorMessage ?? "", { anyError: true });
         }
-        const cooldowns = read();
-        const now = Date.now();
-        const usable = order
-          .map(([key, level]) => ({ key, level, model: ctx.modelRegistry.find(...(key.split("/") as [string, string])) }))
-          .filter((c) => c.model && ctx.modelRegistry.hasConfiguredAuth?.(c.model) !== false);
-        if (usable.length === 0) throw new Error(`tier/${id}: none of its models are available`);
-        const ready = usable.filter((c) => coolingUntil(cooldowns, c.key) <= now);
+        const statuses = statusOf(order, ctx.modelRegistry, read());
+        if (!statuses.some((s) => s.state !== "unavailable")) throw new Error(`tier/${id}: none of its models are available`);
         // Tool follow-ups stay on the model that answered, which keeps its prompt cache.
-        const previous = request.reason === "continuation" && request.previous && ready.find((c) => c.key === keyOf(request.previous.model));
-        // All cooling down: try the one whose cooldown ends first.
-        const pick = previous || ready[0] || usable.sort((a, b) => coolingUntil(cooldowns, a.key) - coolingUntil(cooldowns, b.key))[0];
-        return { model: pick.model, thinkingLevel: pick.level };
+        const previous = request.reason === "continuation" && request.previous
+          && statuses.find((s) => s.state === "ready" && s.key === keyOf(request.previous.model));
+        const chosen = previous || pick(statuses)!;
+        return { model: chosen.model, thinkingLevel: chosen.level };
       },
     } as any);
   }
@@ -176,31 +322,38 @@ export default function (pi: ExtensionAPI) {
     }
     const lockout = recordFailure(key, m.errorMessage ?? "");
     if (lockout && lockout.key.endsWith("/*") && ctx?.hasUI) {
-      ctx.ui.notify(`${lockout.key.slice(0, -2)} is out of its allowance; tier models skip it until ${when(lockout.until)}.`, "info");
+      ctx.ui.notify(`${lockout.key.slice(0, -2)}: ${why(m.errorMessage)}; tier models skip it until ${when(lockout.until)}.`, "info");
     }
   });
 
+  pi.registerEntryRenderer<Report>(ENTRY, (entry, _options, theme) => {
+    const report = entry.data ?? { title: "Model tiers", lines: [] };
+    const paint = ([style, text]: Segment) => (style === "text" ? text : theme.fg(style as any, text));
+    const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
+    box.addChild(new Text(theme.bold(report.title), 0, 0));
+    for (const line of report.lines) box.addChild(new Text(line.map(paint).join(""), 0, 0));
+    return box;
+  });
+
+  const SUBCOMMANDS = ["show", "current", "reset"];
   pi.registerCommand("tiers", {
-    description: "Show or clear model-tier cooldowns: /tiers [clear [provider/model|provider|all]]",
+    description: "Model tiers: /tiers [show] lists every tier, /tiers current shows what's in effect and cooling down, /tiers reset [all|provider|provider/model]",
+    getArgumentCompletions: (prefix: string) => {
+      const items = SUBCOMMANDS.filter((s) => s.startsWith(prefix.trim())).map((s) => ({ value: s, label: s }));
+      return items.length ? items : null;
+    },
     handler: async (args: string, ctx: any) => {
-      const [sub, target] = args.trim().split(/\s+/);
-      const all = read();
-      if (sub === "clear") {
-        for (const k of Object.keys(all)) {
-          if (!target || target === "all" || k === target || k.startsWith(`${target}/`)) delete all[k];
-        }
-        write(all);
-        ctx.ui.notify(`Cleared ${target && target !== "all" ? target : "all"} cooldowns.`, "info");
+      const [sub = "show", target] = args.trim().split(/\s+/).filter(Boolean);
+      const report =
+        sub === "show" ? showReport(ctx.modelRegistry)
+        : sub === "current" ? currentReport(ctx.modelRegistry)
+        : sub === "reset" ? reset(target)
+        : undefined;
+      if (!report) {
+        ctx.ui.notify(`Unknown /tiers command "${sub}". Use show, current, or reset.`, "warning");
         return;
       }
-      const now = Date.now();
-      const active = Object.entries(all).filter(([, v]) => v.until > now).sort((a, b) => a[1].until - b[1].until);
-      ctx.ui.notify(
-        active.length
-          ? active.map(([k, v]) => `${k} until ${when(v.until)} (strike ${v.strikes})${v.reason ? `: ${v.reason.slice(0, 80)}` : ""}`).join("\n")
-          : "No models are cooling down.",
-        "info",
-      );
+      pi.appendEntry<Report>(ENTRY, report);
     },
   });
 }
