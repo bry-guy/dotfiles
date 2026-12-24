@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -65,7 +66,8 @@ def attach_terminal(machine: str, terminal_id: str) -> int:
     if is_local_machine(machine):
         os.execvp("herdr", ["herdr", "terminal", "attach", terminal_id, "--takeover"])
     remote_cmd = f"herdr terminal attach {shlex.quote(terminal_id)} --takeover"
-    os.execvp("ssh", ["ssh", "-t", machine, remote_cmd])
+    transport = "ghossh" if shutil.which("ghossh") else "ssh"
+    os.execvp(transport, [transport, "-t", machine, remote_cmd])
 
 
 def list_panes(machine: str) -> int:
