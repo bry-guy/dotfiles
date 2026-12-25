@@ -13,8 +13,9 @@ A deck that reads like a glossary makes the reader nod along without getting the
 
 1. **Open with Motivation & the Real Situation (Slide 01).** Never open with an 8-card verdict wall or a definition dump. State *what decision is on the table*, *what today looks like*, and *what we're considering changing or verifying* — backed by an interactive switcher showing the competing worlds/paths visually.
 2. **Earn Every Concept ("Build by Breaking" / Concrete Scenarios).** Introduce rules, layers, or constraints only after showing the concrete failure, risk, or Tuesday-afternoon workflow that forces them to exist.
-3. **One Clear Idea Per Slide — Decompose Ruthlessly.**
-   - Target **80–160 words of prose per slide**; treat >200 words or >4 text cards without a primary visual as a smell that must be split into two slides.
+3. **Low-Ceremony, Less-Wordy Slides — Decompose Ruthlessly.**
+   - Target **60–140 words of visible prose per slide** (short 5–9 word headlines, crisp 1-line leads `<=20` words or omit when self-evident, max 2–3 short bullets per card `<=12` words each); treat >190 words or >3 dense text cards without a visual hero as a smell to trim or tuck into a collapsible `<details class="more">` disclosure!
+   - Calm, generous whitespace beats jammed dashboards every time — let the visual, 1:1 drawing, or interactive totalizer carry the slide.
    - More clean slides always beat fewer crowded slides.
    - Explain domain jargon in plain English right before the numbers/mechanics that depend on it.
 4. **Show Day-2 Reality & Real Trade-Offs.** Frame every option around the concrete workflow (*what files you open, what you actually pay, what annoyance you accept*), not abstract pros/cons.
@@ -40,25 +41,30 @@ Copy the starter shell from adjacent [`template.html`](template.html) — it alr
   - Header includes a compact `Theme: Auto / Light / Dark` button persisted in `localStorage` (`explainer_theme`).
   - **Every color in CSS AND inline/JS-generated SVGs must use semantic CSS custom properties** (`var(--bg)`, `var(--surface)`, `var(--surface-2)`, `var(--ink)`, `var(--ink-2)`, `var(--ink-3)`, `var(--line)`, `var(--line-strong)`, `var(--accent)`, `var(--accent-bg)`, `var(--accent-bd)`, `var(--ok)`, `var(--ok-bg)`, `var(--ok-bd)`, `var(--warn)`, `var(--warn-bg)`, `var(--warn-bd)`, `var(--blue)`, `var(--blue-bg)`, `var(--blue-bd)`). Never hardcode `#ffffff`, `#161513`, `#edeae2`, `#f5faf7`, or dark-on-dark fills in SVG attributes or card styles!
   - Light-background scanned documents/sketches live inside `.media-frame.doc` (clean crisp white backing with subtle border; slight luminance dampening optional only when comfortable, full crisp rendering in lightbox).
-- **Fluid Responsive Scaling (14" MacBook ↔ 27" Studio Display):**
-  - Root font-size scales smoothly: `html { font-size: clamp(14.5px, 0.45vw + 9px, 19.5px); }`.
-  - Use `rem` / `em` / `clamp(...)` for typography, padding, gaps, radii, and controls so decks feel balanced on a 14" laptop AND comfortably large (never tiny) on a 27" Studio Display.
-  - Stage container: `.slide-inner { width: 100%; max-width: min(1320px, 88vw); margin: auto 0; }` — vertically centered on tall displays while scrolling cleanly inside `section.slide` if a shorter viewport needs it.
+- **Fluid Responsive Scaling (iPhone Portrait/Landscape ↔ 14" MacBook ↔ 27" Studio Display):**
+  - Root font-size scales smoothly: `html { font-size: clamp(14.5px, 0.45vw + 9px, 19.5px); }`, with `viewport-fit=cover`, `height: 100dvh`, `grid-template-columns: minmax(0, 1fr)` on `.deck` (mandatory so nowrap header chrome never widens the mobile layout viewport!), and `env(safe-area-inset-*)` padding for iOS Safari portrait & landscape. Never redefine `.controls`, `.seg`, or `.callout` in deck-specific `extra_css` after `template.html`'s `@media` blocks.
+  - Mobile portrait (`<= 860px`): single-row horizontally scrollable chapter strip (auto-scrolling active chapter into view), full-width touch-friendly wrapping segmented controls (`>=38px`), `margin: 0` top-aligned slide scrolling, horizontally scrollable `.table-wrap` & `.scroll-viz` containers for wide charts/tables, and touch swipe left/right navigation.
+  - Mobile landscape (`max-height: 520px` + `orientation: landscape`): ultra-slim single-row header/footer so the stage retains >80% vertical height, side-by-side 2-column grids preserved, and unconstrained photo/diagram heights with smooth vertical scroll.
+  - Stage container: `.slide-inner { width: 100%; max-width: min(1320px, 88vw); margin: auto 0; }` on desktop — vertically centered on tall displays while top-aligned and smoothly scrollable on mobile.
   - Cap diagram height with `max-height: 46vh` (or `clamp(...)` for side-by-side layouts) so SVGs never push captions off-screen.
 - **Self-Contained Offline Single File & Safe DOM:**
   - Zero external CDN fonts, scripts, or stylesheets. Use system editorial font stacks (`Iowan Old Style / Palatino / Georgia`, `-apple-system / Inter`, `SF Mono / ui-monospace`).
   - Build dynamic DOM/SVG nodes safely (`createElement` / `createElementNS` / `textContent`), never interpolate untrusted strings into `innerHTML`.
   - Support `←` / `→` / `Space` / `Home` / `End` keyboard navigation (ignored while focused in `<input>`/`<textarea>` or when lightbox is open), `Esc` to close lightbox, chapter jump tabs, clickable progress dots, and `#N` URL hash deep-linking.
 
-## 4. Mandatory Visual Verification (Playwright Pass)
+## 4. Mandatory Visual Verification & Reusable Scripts
 
-Never ship an explainer without visually verifying it in headless Chromium (e.g., via `uv run python` or Node Playwright) across **both viewports and both color schemes**:
+Use the bundled scripts under `scripts/` for every deck:
+- **Bundle & optimize offline assets:** `uv run --with pillow python ~/.agents/skills/interactive-explainer/scripts/pack_images.py manifest.json output.json`
+- **Unified Desktop + Mobile + CSP Verification Gate:** `uv run --with playwright python ~/.agents/skills/interactive-explainer/scripts/verify_explainer.py /path/to/deck.html --screenshots /tmp/audit --max-words 190`
 
-1. **Automated DOM & Geometry Audit (every slide):**
+Never ship an explainer without passing `verify_explainer.py` AND visually reading captured screenshots across **desktop + mobile portrait/landscape and both color schemes**:
+
+1. **Automated DOM, Geometry & Density Audit (every slide under real HTTP `CSP: sandbox`):**
    - `0` console errors, `0` uncaught page errors, `0` broken images (`img.complete && img.naturalWidth > 0`).
-   - Check overflow at **1440×900** (14" MacBook) and **2560×1440** (27" Studio Display): `slide.scrollHeight <= slide.clientHeight + 2` (ideal zero-scroll fit on every slide) and `slide.scrollWidth <= slide.clientWidth + 1`.
-   - Check SVG text bounding boxes (`getBoundingClientRect()` of every `<text>` stays strictly inside its parent `<svg>` box and never clips!).
-   - Click interactive controls (tabs, simulators, toggles, decision pills, lightbox, theme toggle) and assert zero errors and visible DOM updates.
+   - Desktop **1440×900** and **2560×1440** (Light & Dark): `slide.scrollHeight <= slide.clientHeight + 2`, `slide.scrollWidth <= slide.clientWidth + 1`, zero SVG `<text>` edge clips, zero SVG text overlaps.
+   - Mobile **portrait (`390×844` Light & Dark)** and **landscape (`844×390`, `667×375`)** with `has_touch=True, is_mobile=True`: `window.innerWidth === viewport.width` (zero mobile shrink-to-fit zoom-out!), `docOvX <= 1`, `slide.scrollWidth <= slide.clientWidth + 2`, and every `.seg button` / `.choice-pill` clickable without interception or clipping.
+   - Check average visible word density (`<=150` words/slide ideal) and tuck statutory citations/formulas inside `<details class="more">` to keep pages calm and scannable.
 2. **Visual Inspection (Read Screenshots):**
-   - Capture screenshots in **Light** and **Dark** modes at `1440×900` (plus representative wide checks at `2560×1440`), and **actually read the images** to verify contrast, spacing, alignment, zero clipped labels, and true-to-scale drawings before finishing.
-3. **Open for the User:** Print the clickable `file://` link (and `open <path>` command when helpful).
+   - Read representative desktop (`1440×900`) and mobile (`390×844` portrait + `844×390` landscape) screenshots to confirm generous whitespace, crisp contrast, zero clipped labels, and true-to-scale drawings before finishing.
+3. **Open for the User:** Print clickable `file://` links.
