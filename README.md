@@ -220,6 +220,7 @@ herdr tabs are named like tmux windows (`command:repo`) and numbered by position
 - `~/.zshrc` (`herdr_tab_name`) — names a tab after the command it runs, or `zsh:<repo>` at the prompt
 - `~/script/herdr-tab-names` — names agent tabs after their session title (`cc:<title>`) from herdr's `pane.updated` events, and renumbers every tab on tab and pane events (and every 5s, as a closed tab can go unreported)
 - `~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist` — keeps that watcher running (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
+- `~/script/library-publish` — publishes a standalone HTML page (with the images beside it) to the tailnet-only Library at `https://library.bry-guy.net`, keeping versions; a copy of `bin/library-publish` in `bry-guy/library`
 - `~/script/tau` (`~/.local/bin/tau`) — creates or reattaches to a real tab inside `tau`'s `herdr server` via `herdr terminal attach --takeover` so sessions opened from a Local Mac split still live under `tau` in Herdr (`tau`, `tau pi`, `tau ls`, `tau <name>`; detach with `Ctrl+B q`)
 
 ### Idle language servers

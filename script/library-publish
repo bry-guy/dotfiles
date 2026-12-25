@@ -11,7 +11,9 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import mimetypes
 import os
 import re
 import sys
@@ -51,6 +53,24 @@ def resolve_server(explicit: str | None) -> str:
     sys.exit("No reachable Library server found. Pass --server URL or set LIBRARY_URL.")
 
 
+def inline_images(html: bytes, base: Path) -> bytes:
+    """Embed images the page loads from its own folder: the Library stores one HTML file per version."""
+    root = base.resolve()
+
+    def embed(m: re.Match[bytes]) -> bytes:
+        ref = urllib.parse.unquote(m.group(3).decode("utf-8", "replace"))
+        if re.match(r"[a-z][a-z0-9+.-]*:|/|#", ref, re.I):
+            return m.group(0)
+        target = (root / ref).resolve()
+        mime = mimetypes.guess_type(target.name)[0] or ""
+        if not (mime.startswith("image/") and target.is_relative_to(root) and target.is_file()):
+            return m.group(0)
+        data = base64.b64encode(target.read_bytes())
+        return m.group(1) + m.group(2) + b"data:" + mime.encode() + b";base64," + data + m.group(2)
+
+    return re.sub(rb"""(<img\b[^>]*?\ssrc=)(["'])([^"']+)\2""", embed, html, flags=re.I)
+
+
 def infer_slug(path: Path) -> str:
     return re.sub(r"[^a-z0-9]+", "-", path.stem.lower()).strip("-")
 
@@ -70,7 +90,7 @@ def publish_file(
     created_at: str | None = None,
     force: bool = False,
 ) -> dict:
-    data = file_path.read_bytes()
+    data = inline_images(file_path.read_bytes(), file_path.parent)
     final_slug = slug or infer_slug(file_path)
     params: dict[str, str] = {"slug": final_slug}
     if title:
@@ -157,7 +177,15 @@ def main() -> None:
         mirror_libraries(args.mirror_from, dst)
         return
 
-    server = resolve_server(args.server)
+    if args.file and not args.list and not Path(args.file).expanduser().is_file():
+        sys.exit(f"File not found: {args.file}")
+    try:
+        server = resolve_server(args.server)
+    except SystemExit as e:
+        if not args.file:
+            raise
+        # pi-web opens file:// links to the machine a session runs on, so there is still something to click.
+        sys.exit(f"{e}\nNot published. Link to the local file: {Path(args.file).expanduser().resolve().as_uri()}")
     if args.list:
         with urllib.request.urlopen(server + "/api/sites", timeout=15) as resp:
             sites = json.loads(resp.read().decode("utf-8"))["sites"]
