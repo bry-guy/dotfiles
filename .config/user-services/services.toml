@@ -9,6 +9,17 @@ wait_for_socket = "~/.config/herdr/herdr.sock"
 log = "herdr-tab-names.log"
 err_log = "herdr-tab-names.err.log"
 
+[services.pi-sync-host]
+description = "Expose local pi history, projects, and Herdr session spawn to pi-syncd"
+command = ["~/script/pi-sync-host"]
+kind = "daemon"
+platforms = ["darwin"]
+identities = ["personal"]
+requires = ["herdr", "node", "~/script/pi-sync-host"]
+wait_for_socket = "~/.config/herdr/herdr.sock"
+log = "pi-sync-host.log"
+err_log = "pi-sync-host.err.log"
+
 [services.lsp-reaper]
 description = "Stop idle Claude Code language servers"
 command = ["~/script/lsp-reaper"]

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$(uname -s)" == Darwin ]] && [[ -z "${PI_SYNC_TOKEN:-}" ]]; then
+  PI_SYNC_TOKEN="$(security find-generic-password -s pi-sync-token -a "$USER" -w 2>/dev/null || true)"
+  if [[ -n "$PI_SYNC_TOKEN" ]]; then
+    export PI_SYNC_TOKEN
+  fi
+fi
+
+export PI_SYNC_SERVER_URL="${PI_SYNC_SERVER_URL:-https://pi-sync.bry-guy.net}"
+export PI_SYNC_ALLOW_SPAWN="${PI_SYNC_ALLOW_SPAWN:-1}"
+
+PKG_DIR="${PI_SYNC_PKG_DIR:-$HOME/.pi/agent/git/github.com/bry-guy/pi-sync/packages/pi-sync}"
+DIST_BIN="$PKG_DIR/dist/src/bin/pi-sync-host.js"
+SRC_BIN="$PKG_DIR/src/bin/pi-sync-host.ts"
+
+if [[ -f "$DIST_BIN" ]]; then
+  exec node "$DIST_BIN" "$@"
+fi
+
+if [[ ! -f "$SRC_BIN" ]]; then
+  echo "pi-sync-host: package not found at $PKG_DIR" >&2
+  exit 1
+fi
+
+exec node --input-type=module -e '
+  import { existsSync } from "node:fs";
+  import { registerHooks } from "node:module";
+  import { fileURLToPath, pathToFileURL } from "node:url";
+
+  const entry = process.argv[1];
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (
+        specifier.endsWith(".js") &&
+        (specifier.startsWith("./") || specifier.startsWith("../")) &&
+        context.parentURL?.endsWith(".ts")
+      ) {
+        const tsSpec = `${specifier.slice(0, -3)}.ts`;
+        const candidate = new URL(tsSpec, context.parentURL);
+        if (existsSync(fileURLToPath(candidate))) {
+          return nextResolve(tsSpec, context);
+        }
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+
+  await import(pathToFileURL(entry).href);
+' "$SRC_BIN" "$@"

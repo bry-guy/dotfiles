@@ -222,6 +222,7 @@ herdr tabs are named like tmux windows (`command:repo`) and numbered by position
 - `~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist` — keeps that watcher running (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
 - `~/script/library-publish` — publishes a standalone HTML page (with the images beside it) to the tailnet-only Library at `https://library.bry-guy.net`, keeping versions; a copy of `bin/library-publish` in `bry-guy/library`
 - `~/script/tau` (`~/.local/bin/tau`) — creates or reattaches to a real tab inside `tau`'s `herdr server` via `herdr terminal attach --takeover` so sessions opened from a Local Mac split still live under `tau` in Herdr (`tau`, `tau pi`, `tau ls`, `tau <name>`; detach with `Ctrl+B q`)
+- `~/script/pi-sync-host` (`net.bryguy.pi-sync-host`, personal macOS only) — connects outbound to `pi-syncd` (loading `PI_SYNC_TOKEN` from macOS Keychain) so `pi-web` can browse local history, view local projects, and spawn/resume `pi` sessions inside Herdr tabs
 
 ### Idle language servers
 
