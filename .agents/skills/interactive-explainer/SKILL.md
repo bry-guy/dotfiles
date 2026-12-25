@@ -67,4 +67,4 @@ Never ship an explainer without passing `verify_explainer.py` AND visually readi
    - Check average visible word density (`<=150` words/slide ideal) and tuck statutory citations/formulas inside `<details class="more">` to keep pages calm and scannable.
 2. **Visual Inspection (Read Screenshots):**
    - Read representative desktop (`1440×900`) and mobile (`390×844` portrait + `844×390` landscape) screenshots to confirm generous whitespace, crisp contrast, zero clipped labels, and true-to-scale drawings before finishing.
-3. **Open for the User:** Print clickable `file://` links.
+3. **Publish & Share:** Publish every finished standalone HTML explainer to the versioned Library (`~/script/library-publish <file.html> --category <home-research|software|finance|general> --note "<summary>"`, which auto-detects `https://library.bry-guy.net` → Tailscale Serve → localhost and keeps full version history automatically), and print both the live Library URL and clickable `file://` link.

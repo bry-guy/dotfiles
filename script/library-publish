@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""
+Publish standalone HTML explainers/websites to bry-guy's Library (with automatic version history),
+or mirror all sites & historical versions between two Library instances.
+
+Examples:
+  library-publish facts/docs/parkhurst-4522-renovation-plan.html --category home --note "Added basement, yard & catio"
+  library-publish --list
+  library-publish --mirror-from http://127.0.0.1:18460 --to https://library.bry-guy.net
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DEFAULT_CANDIDATES = [
+    "https://library.bry-guy.net",
+    "https://bryans-macbook-pro.tail9e13b.ts.net",
+    "http://127.0.0.1:18460",
+]
+
+
+def probe_health(base_url: str, timeout: float = 2.0) -> bool:
+    try:
+        req = urllib.request.Request(base_url.rstrip("/") + "/healthz", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data.get("status") == "ok"
+    except Exception:
+        return False
+    return False
+
+
+def resolve_server(explicit: str | None) -> str:
+    if explicit:
+        return explicit.rstrip("/")
+    env_url = os.environ.get("LIBRARY_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    for url in DEFAULT_CANDIDATES:
+        if probe_health(url):
+            return url
+    sys.exit("No reachable Library server found. Pass --server URL or set LIBRARY_URL.")
+
+
+def infer_slug(path: Path) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", path.stem.lower()).strip("-")
+
+
+def publish_file(
+    server: str,
+    file_path: Path,
+    *,
+    slug: str | None = None,
+    title: str | None = None,
+    category: str | None = None,
+    summary: str | None = None,
+    tags: str | None = None,
+    note: str = "",
+    source_repo: str | None = None,
+    source_path: str | None = None,
+    created_at: str | None = None,
+    force: bool = False,
+) -> dict:
+    data = file_path.read_bytes()
+    final_slug = slug or infer_slug(file_path)
+    params: dict[str, str] = {"slug": final_slug}
+    if title:
+        params["title"] = title
+    if category:
+        params["category"] = category
+    if summary is not None:
+        params["summary"] = summary
+    if tags is not None:
+        params["tags"] = tags
+    if note:
+        params["note"] = note
+    if source_repo is not None:
+        params["source_repo"] = source_repo
+    if source_path is not None:
+        params["source_path"] = source_path
+    if created_at:
+        params["created_at"] = created_at
+    if force:
+        params["force"] = "1"
+
+    url = server + "/api/publish?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "text/html; charset=utf-8"}, method="POST")
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def mirror_libraries(src_url: str, dst_url: str) -> None:
+    src = src_url.rstrip("/")
+    dst = dst_url.rstrip("/")
+    with urllib.request.urlopen(src + "/api/sites", timeout=20) as resp:
+        sites = json.loads(resp.read().decode("utf-8"))["sites"]
+    total = 0
+    for site in sites:
+        slug = site["slug"]
+        # Replay versions oldest -> newest so version numbers & timestamps match identically!
+        versions = sorted(site.get("versions", []), key=lambda v: int(v["version"]))
+        for v in versions:
+            vn = int(v["version"])
+            with urllib.request.urlopen(f"{src}/raw/{slug}/v/{vn}", timeout=60) as r:
+                html_bytes = r.read()
+            params = {
+                "slug": slug,
+                "title": v.get("title") or site["title"],
+                "category": site.get("category") or "general",
+                "summary": site.get("summary") or "",
+                "tags": ",".join(site.get("tags") or []),
+                "note": v.get("note") or "",
+                "source_repo": site.get("source_repo") or "",
+                "source_path": site.get("source_path") or "",
+                "created_at": v.get("created_at") or "",
+            }
+            url = dst + "/api/publish?" + urllib.parse.urlencode(params)
+            req = urllib.request.Request(url, data=html_bytes, headers={"Content-Type": "text/html; charset=utf-8"}, method="POST")
+            with urllib.request.urlopen(req, timeout=60) as out_r:
+                res = json.loads(out_r.read().decode("utf-8"))
+            status = "deduped" if res.get("deduped") else f"v{res['version']}"
+            print(f"  {slug:34s} src v{vn} -> dst {status}")
+            total += 1
+    print(f"Mirrored {len(sites)} sites ({total} version snapshots) from {src} -> {dst}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Publish or mirror HTML sites in bry-guy/library")
+    ap.add_argument("file", nargs="?", help="Path to standalone HTML file")
+    ap.add_argument("--server", help="Library base URL (auto-detects library.bry-guy.net -> tailnet -> localhost)")
+    ap.add_argument("--slug", help="URL slug (defaults to filename stem)")
+    ap.add_argument("--title", help="Display title (defaults to HTML <title>)")
+    ap.add_argument("--category", default=None, help="Category (home, software, finance, general)")
+    ap.add_argument("--summary", default=None, help="Short 1-line summary for index card")
+    ap.add_argument("--tags", default=None, help="Comma-separated tags")
+    ap.add_argument("--note", default="", help="Change note for this version")
+    ap.add_argument("--source-repo", default=None, help="Source repository label")
+    ap.add_argument("--source-path", default=None, help="Source path label")
+    ap.add_argument("--created-at", default=None, help="Override ISO-8601 UTC timestamp")
+    ap.add_argument("--force", action="store_true", help="Create new version even if HTML bytes are unchanged")
+    ap.add_argument("--list", action="store_true", help="List indexed sites")
+    ap.add_argument("--mirror-from", help="Mirror all sites & versions from source Library URL")
+    ap.add_argument("--to", help="Destination Library URL for --mirror-from")
+    args = ap.parse_args()
+
+    if args.mirror_from:
+        dst = args.to or resolve_server(args.server)
+        mirror_libraries(args.mirror_from, dst)
+        return
+
+    server = resolve_server(args.server)
+    if args.list:
+        with urllib.request.urlopen(server + "/api/sites", timeout=15) as resp:
+            sites = json.loads(resp.read().decode("utf-8"))["sites"]
+        for s in sites:
+            print(f"{s['slug']:34s} v{s['latest_version']:<3d} [{s['category']:8s}] {s['title']}")
+        return
+
+    if not args.file:
+        ap.error("Provide an HTML file path, --list, or --mirror-from")
+
+    fp = Path(args.file).expanduser().resolve()
+    if not fp.is_file():
+        sys.exit(f"File not found: {fp}")
+    res = publish_file(
+        server,
+        fp,
+        slug=args.slug,
+        title=args.title,
+        category=args.category,
+        summary=args.summary,
+        tags=args.tags,
+        note=args.note,
+        source_repo=args.source_repo,
+        source_path=args.source_path,
+        created_at=args.created_at,
+        force=args.force,
+    )
+    tag = "unchanged (deduped)" if res.get("deduped") else f"published v{res['version']}"
+    print(f"{tag}: {server}/s/{res['slug']}/  ({res['size_bytes']//1024} KB, {res['slide_count']} slides)")
+
+
+if __name__ == "__main__":
+    main()
