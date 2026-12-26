@@ -26,7 +26,8 @@
     "git:github.com/bry-guy/pi-redaction",
     "git:github.com/bry-guy/pi-antigravity-bridge",
     "git:github.com/bry-guy/dms@42ae440e57c20641fa43570a8b0f1b2badb7b14d",
-    "git:github.com/bry-guy/mem"
+    "git:github.com/bry-guy/mem",
+    "git:github.com/bry-guy/pi-reload-all"
   ],
   "editorPaddingX": 2,
   "hideThinkingBlock": true,
