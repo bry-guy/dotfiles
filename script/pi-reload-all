@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/pi"
+trigger_file="$state_dir/reload-all.trigger"
+mkdir -p "$state_dir"
+
+tmp_file="$state_dir/reload-all.trigger.$$.$(date +%s).tmp"
+printf '%s-%s\n' "$(date +%s%N 2>/dev/null || date +%s)" "$$" > "$tmp_file"
+mv -f "$tmp_file" "$trigger_file"
