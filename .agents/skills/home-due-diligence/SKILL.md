@@ -148,3 +148,9 @@ uv run python ~/.agents/skills/home-due-diligence/scripts/verify_deck.py /path/t
 1. **Zero automated defects across default AND interactive states:** `0` console/page errors, `0` broken images, `0` overflow (`scrollHeight <= clientHeight + 2`) at BOTH `1440×900` and `2560×1440` in BOTH Light and Dark mode, `0` SVG text clips, and **`0` pairwise SVG `<text>` overlaps**.
 2. **Self-containment & plain-English prose audit:** Verify zero references to other houses/explainers (unless comparison was explicitly requested) and zero undefined acronyms or telegraphic fragments.
 3. **Visual screenshot inspection:** Open and visually inspect the captured Light & Dark PNGs of every custom visual slide (Overview, Floor Plans, Site Blueprint, Slope, Overhead Winter/Summer Sun Path, Seasonal Sun Explorer, Timeline, Permits/CapEx, Covenants, Strategy/Checklist). Fix any text clipping against shapes, wrapped toggle bars, or crowded labels, then re-verify cleanly.
+
+After the gate passes, publish the deck on personal machines and give Bryan the Library link. Reuse the slug for later versions of the same property:
+
+```bash
+~/script/library-publish /path/to/deck.html --slug <property>-due-diligence --category home-research --note "<what changed>"
+```

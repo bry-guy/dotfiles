@@ -20,7 +20,12 @@ Load the `least-access` skill before loading secrets, deploying, or touching dat
 
 ## Links Bryan can open
 
-Bryan often reads replies in pi-web on his phone, so `localhost` links and bare paths don't open there. For anything meant to be looked at (mockup, explainer, gallery, report), on personal machines publish a self-contained HTML file with `~/script/library-publish <file.html> --category software --note "<what changed>"` and give the `https://library.bry-guy.net` link. For any other file, or if publishing fails, link it as `[name](file:///absolute/path)`. Never publish work material there.
+Bryan often reads replies in pi-web on his phone, so `localhost` links and bare paths don't open there.
+
+- **Personal machines only** (`~/.config/dotfiles/identity-profile` = `personal`): publish finished explainers, research write-ups, reports, mockups and galleries to the Library without being asked: `~/script/library-publish <file.html> --slug <topic> --category <software|home-research|finance|general> --note "<what changed>"`. Reuse the slug when you update one, and give the `https://library.bry-guy.net` link in your reply.
+- Research worth keeping (several sources, a comparison, a recommendation) gets a readable, self-contained HTML page plus a short summary in the reply. Quick answers stay in the chat.
+- For any other file, or if publishing fails, link it as `[name](file:///absolute/path)`. pi-web's own workers can't reach the Library by design, so they always use this.
+- Never publish work material or secrets there: the Library has no login.
 
 ## Token economy and delegation
 
