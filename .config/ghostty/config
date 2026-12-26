@@ -28,3 +28,19 @@ keybind = alt+backspace=text:\x1b\x7f
 # Do not let Ctrl-H collapse to the legacy Backspace byte. Send an enhanced
 # keyboard-protocol Ctrl-H sequence so TUIs can bind it separately.
 keybind = ctrl+h=csi:104;5u
+
+# Split management with Ctrl+Cmd (mirrors herdr/tmux % and ", avoids macOS/Amethyst conflicts).
+keybind = ctrl+super+shift+5=new_split:right
+keybind = ctrl+super+shift+quote=new_split:down
+keybind = ctrl+super+h=goto_split:left
+keybind = ctrl+super+j=goto_split:down
+keybind = ctrl+super+k=goto_split:up
+keybind = ctrl+super+l=goto_split:right
+keybind = ctrl+super+arrow_left=goto_split:left
+keybind = ctrl+super+arrow_down=goto_split:down
+keybind = ctrl+super+arrow_up=goto_split:up
+keybind = ctrl+super+arrow_right=goto_split:right
+keybind = ctrl+super+shift+arrow_left=resize_split:left,10
+keybind = ctrl+super+shift+arrow_down=resize_split:down,10
+keybind = ctrl+super+shift+arrow_up=resize_split:up,10
+keybind = ctrl+super+shift+arrow_right=resize_split:right,10
