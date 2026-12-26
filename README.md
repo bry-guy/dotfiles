@@ -172,6 +172,7 @@ The isolated RPIV profile lives at `~/.pi/profiles/rpiv`; run it with the `rpiv`
 Yadm selects `settings.json##class.work` on work machines (no Antigravity bridge or models) and `settings.json##default` elsewhere. Work Pi uses a 300,000 observed-source-token threshold for proactive compaction. Pi's native window limit still applies; Astra uses a smaller native reserve to make more of its context window available. Apply shared settings changes to both alternates. Only these declarative settings are tracked—credentials, installed packages, generated agents, and sessions remain machine-local.
 The Pi settings alternates go through a `pi-settings` git clean filter (`.pi/agent/.gitattributes`, configured by `yadm bootstrap`) that drops the keys Pi rewrites itself: `lastChangelogVersion`, `defaultProvider`, `defaultModel`, `defaultThinkingLevel`. They stay in the file locally but never show up in `yadm status` or commits.
 `~/.claude/settings.json` uses a `claude-settings` filter the same way for `model` and `effortLevel` (written by `/model` and `/effort`); Claude's defaults (Opus 5.5, low effort) are pinned through `ANTHROPIC_MODEL` and `CLAUDE_CODE_EFFORT_LEVEL` in its `env` block.
+`~/.pi/agent/extensions/reload-all.ts` registers `/reload-all` (and `~/script/pi-reload-all` triggers it from the shell) by writing `$XDG_STATE_HOME/pi/reload-all.trigger` so every live Pi session reloads when idle.
 
 ### Pi and Claude DMs
 
@@ -219,6 +220,7 @@ Cross-platform background daemons and interval jobs are declared once in `~/.con
 herdr tabs are named like tmux windows (`command:repo`) and numbered by position (`2. cc:dx`, the tab prefix+2 switches to); these names always win over a name given by hand:
 - `~/.zshrc` (`herdr_tab_name`) — names a tab after the command it runs, or `zsh:<repo>` at the prompt
 - `~/script/herdr-tab-names` — names agent tabs after their session title (`cc:<title>`) from herdr's `pane.updated` events, and renumbers every tab on tab and pane events (and every 5s, as a closed tab can go unreported)
+- `~/script/herdr-todo` (`prefix+t`) — toggles a manual `⚑` todo marker on the focused herdr pane via `pane report-metadata` (`custom:todo`)
 - `~/Library/LaunchAgents/net.bryguy.herdr-tab-names.plist` — keeps that watcher running (`launchctl bootstrap gui/$(id -u) <plist>` once per machine)
 - `~/script/library-publish` — publishes a standalone HTML page (with the images beside it) to the tailnet-only Library at `https://library.bry-guy.net`, keeping versions; a copy of `bin/library-publish` in `bry-guy/library`
 - `~/script/tau` (`~/.local/bin/tau`) — creates or reattaches to a real tab inside `tau`'s `herdr server` via `herdr terminal attach --takeover` so sessions opened from a Local Mac split still live under `tau` in Herdr (`tau`, `tau pi`, `tau ls`, `tau <name>`; detach with `Ctrl+B q`)

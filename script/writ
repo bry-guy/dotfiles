@@ -194,8 +194,6 @@ function reportPaneTrust(shortRole) {
         "--token",
         "trust=role",
         "--token",
-        "prefix=🔒",
-        "--token",
         `session=${shortRole}`,
       ],
       { stdio: "ignore", timeout: 2500 },
@@ -558,7 +556,7 @@ if (cmd === "run") {
         "--cwd",
         tabCwd,
         "--label",
-        `🔒 ${shortRole}`,
+        shortRole,
         "--focus",
       ]);
       paneId = createdTab?.root_pane?.pane_id;

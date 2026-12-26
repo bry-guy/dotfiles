@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Toggle or manage a manual todo marker on a herdr pane via display metadata (--source custom:todo)."""
+import json
+import os
+import subprocess
+import sys
+
+HERDR = os.environ.get("HERDR_BIN_PATH") or "herdr"
+MARKER = "⚑"
+
+
+def herdr(*args):
+    proc = subprocess.run([HERDR, *args], capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr or proc.stdout)
+        sys.exit(proc.returncode)
+    return json.loads(proc.stdout or "{}").get("result", {})
+
+
+def has_todo(pane_id):
+    pane = herdr("pane", "get", pane_id).get("pane") or {}
+    tokens = pane.get("tokens") or {}
+    return bool((tokens.get("todo") or "").strip())
+
+
+def set_todo(pane_id, enabled):
+    if enabled:
+        herdr(
+            "pane", "report-metadata", pane_id,
+            "--source", "custom:todo",
+            "--token", f"todo={MARKER}",
+        )
+    else:
+        herdr(
+            "pane", "report-metadata", pane_id,
+            "--source", "custom:todo",
+            "--clear-token", "todo",
+        )
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else "toggle"
+    if action == "list":
+        panes = herdr("pane", "list").get("panes", [])
+        for p in panes:
+            tokens = p.get("tokens") or {}
+            if (tokens.get("todo") or "").strip():
+                label = tokens.get("label") or p.get("agent") or p.get("pane_id")
+                print(f"{p['pane_id']}\t{label}")
+        return
+
+    pane_id = (
+        sys.argv[2]
+        if len(sys.argv) > 2
+        else (os.environ.get("HERDR_ACTIVE_PANE_ID") or os.environ.get("HERDR_PANE_ID") or "")
+    )
+    if not pane_id:
+        sys.stderr.write("herdr-todo: no pane id (set HERDR_ACTIVE_PANE_ID or pass <pane_id>)\n")
+        sys.exit(1)
+
+    if action == "toggle":
+        set_todo(pane_id, not has_todo(pane_id))
+    elif action in ("on", "set"):
+        set_todo(pane_id, True)
+    elif action in ("off", "clear"):
+        set_todo(pane_id, False)
+    else:
+        sys.stderr.write(f"usage: {os.path.basename(sys.argv[0])} [toggle|on|off|list] [pane_id]\n")
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

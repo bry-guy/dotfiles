@@ -51,7 +51,7 @@ rows = [
 
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", { token = "$trust", bold = false, dim = true }, { token = "$label", bold = true, dim = false }], # no fg: an inline fg is one hex for both themes
+  ["state_icon", { token = "$todo", bold = true, dim = false }, { token = "$trust", bold = false, dim = true }, { token = "$label", bold = true, dim = false }], # no fg: an inline fg is one hex for both themes
 ]
 
 # one-dark and one-light recoloured as Moonfly (dark) and Sunfly (light), switched with the appearance Ghostty reports
@@ -122,3 +122,10 @@ command = "$HOME/.local/bin/herdr-open"
 width = "85%"
 height = "75%"
 description = "open role / project / admin"
+
+# toggle manual todo marker on the focused pane
+[[keys.command]]
+key = "prefix+t"
+type = "shell"
+command = "$HOME/script/herdr-todo toggle"
+description = "toggle todo on current pane"

@@ -27,17 +27,15 @@ function detectProjectFromCwd(cwd: string): string | undefined {
 
 function classifyTrust(cwd: string): TrustInfo {
 	const roleId = process.env.AGENT_ROLE || process.env.PI_ROLE;
-	const isSandbox =
-		process.env.AGENT_SANDBOX === "openshell" ||
-		process.env.PI_WEB_SANDBOX === "1" ||
-		Boolean(roleId);
+	const isOpenshell =
+		process.env.AGENT_SANDBOX === "openshell" || process.env.PI_WEB_SANDBOX === "1";
 
-	if (isSandbox) {
+	if (isOpenshell || roleId) {
 		const shortRole = (roleId || "sandbox").split("/").pop() || "sandbox";
 		return {
 			kind: "role",
-			label: `🔒 role:${shortRole} (openshell)`,
-			herdrTokens: { trust: "role", prefix: "🔒", session: shortRole },
+			label: isOpenshell ? `role:${shortRole} (openshell)` : `role:${shortRole}`,
+			herdrTokens: { trust: "role" },
 			themeColor: "success",
 		};
 	}
