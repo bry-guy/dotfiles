@@ -369,12 +369,20 @@ fi
 # pi --session <id> from another folder offers to fork the session; its file path resumes it in place.
 pi() {
   local -a args=("$@") f
-  local i
+  local i marker="${XDG_STATE_HOME:-$HOME/.local/state}/pi/restart.$$.$RANDOM" target rc
   for ((i = 1; i < $#args; i++)); do
     [[ $args[i] == --session && $args[i+1] != */* ]] || continue
     f=(~/.pi/agent/sessions/*/*_${args[i+1]}*.jsonl(N))
     (( $#f == 1 )) && args[i+1]=$f[1]
   done
-  command pi "${args[@]}"
+  # /restart (pi-reload-all) leaves a marker naming the session to reopen; a normal quit leaves none.
+  while true; do
+    PI_RESTART_FILE=$marker PI_RESTART_SHELL_PID=$$ command pi "${args[@]}"
+    rc=$?
+    [[ -f $marker ]] || return $rc
+    target=$(<$marker)
+    command rm -f -- "$marker"
+    args=(); [[ -z $target ]] || args=(--session "$target")
+  done
 }
 
