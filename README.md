@@ -241,7 +241,7 @@ Each Claude Code session runs its own language servers (`typescript-language-ser
 
 ### Local embeddings (llama-embed)
 
-Every machine runs a local `llama-server` for `Qwen3-Embedding-0.6B` on `127.0.0.1:8081` (used by `mem`), sleeping to ~110 MB RSS after 5 minutes idle and waking automatically on the next request:
+Work machines run a local `llama-server` for `Qwen3-Embedding-0.6B` on `127.0.0.1:8081` (used by `mem`; personal machines use Gemini embeddings instead), sleeping to ~110 MB RSS after 5 minutes idle and waking automatically on the next request:
 - `~/Library/LaunchAgents/net.bryguy.llama-embed.plist` — LaunchAgent running `llama-server` (`-c 16384 -ub 16384 -np 1 --sleep-idle-seconds 300`; `launchctl bootstrap gui/$(id -u) <plist>` once per machine)
 - `~/script/llama-embed` — manual toggle (`on` | `off` | `status`) to start, stop to 0 MB, or check RSS
 
