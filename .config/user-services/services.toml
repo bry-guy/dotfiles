@@ -9,6 +9,16 @@ wait_for_socket = "~/.config/herdr/herdr.sock"
 log = "herdr-tab-names.log"
 err_log = "herdr-tab-names.err.log"
 
+[services.dotfiles-pull]
+description = "Keep a headless machine's dotfiles up to date with origin/master"
+command = ["~/script/dotfiles-pull"]
+kind = "interval"
+interval_seconds = 600
+platforms = ["linux-headless"]
+identities = ["personal"]
+requires = ["yadm", "~/script/dotfiles-pull"]
+log = "dotfiles-pull.log"
+
 [services.pi-sync-host]
 description = "Expose local pi history, projects, and Herdr session spawn to pi-syncd"
 command = ["~/script/pi-sync-host"]

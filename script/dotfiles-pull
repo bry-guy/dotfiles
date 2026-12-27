@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Fast-forward this machine's dotfiles to origin/master. It reads the public repo over HTTPS, so it needs no SSH key.
+# It never overwrites local edits or commits: if they are in the way, it logs why and changes nothing.
+set -euo pipefail
+export GIT_TERMINAL_PROMPT=0
+
+log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+
+cd "$HOME"
+url="${DOTFILES_PULL_URL:-$(yadm remote get-url origin | sed -E 's#^(ssh://)?git@github\.com[:/]#https://github.com/#')}"
+before="$(yadm rev-parse HEAD)"
+
+if ! out="$(yadm fetch --quiet "$url" '+refs/heads/master:refs/remotes/origin/master' 2>&1)"; then
+  log "fetch failed: $out"
+  exit 1
+fi
+if yadm merge-base --is-ancestor origin/master HEAD; then
+  exit 0
+fi
+if ! out="$(yadm merge --ff-only --quiet origin/master 2>&1)"; then
+  log "not updated, local changes are in the way: $out"
+  exit 1
+fi
+log "updated ${before:0:7} -> $(yadm rev-parse --short HEAD)"
+
+# `user-services supervise` reads its config only at start. Its caller restarts it when it exits.
+if ! yadm diff --quiet "$before" HEAD -- .config/user-services/services.toml script/user-services &&
+  tr '\0' ' ' 2>/dev/null <"/proc/$PPID/cmdline" | grep -q 'user-services supervise'; then
+  log "services changed, restarting the supervisor"
+  kill -TERM "$PPID"
+fi

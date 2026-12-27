@@ -166,11 +166,11 @@ Apply a full profile:
 ### Pi profiles
 
 The default Pi profile uses Ponytail in `lite` mode through `~/.config/ponytail/config.json`.
-The default model is `anthropic/claude-opus-5-5` at `low` thinking.
+New sessions on personal machines start on `tier/main` (`~/.pi/agent/extensions/model-tiers.ts`): Gemini 4 Neon on `google-ai-ultra`, then on `antigravity`, then `anthropic/claude-opus-5-6`, all at `medium` thinking. It moves on by itself when a model hits a limit, loses its login, or is retired; `/tiers` shows the state.
 On work machines, Pi uses Codex: Astra 6.2 (max) for advisor, Sol 6.2 (high) for general-purpose, Terra 6.1 (high) for Explore, and Luna 6 (low) for memory with Terra as fallback. The work advisor skips calls from Astra at max. Elsewhere, advisor uses `anthropic/claude-opus-5-5` at `high` effort and is disabled when the executor is Opus 5.5 at `high` or above.
 The isolated RPIV profile lives at `~/.pi/profiles/rpiv`; run it with the `rpiv` shell alias.
 Yadm selects `settings.json##class.work` on work machines (no Antigravity bridge or models) and `settings.json##default` elsewhere. Work Pi uses a 300,000 observed-source-token threshold for proactive compaction. Pi's native window limit still applies; Astra uses a smaller native reserve to make more of its context window available. Apply shared settings changes to both alternates. Only these declarative settings are tracked—credentials, installed packages, generated agents, and sessions remain machine-local.
-The Pi settings alternates go through a `pi-settings` git clean filter (`.pi/agent/.gitattributes`, configured by `yadm bootstrap`) that drops the keys Pi rewrites itself: `lastChangelogVersion`, `defaultProvider`, `defaultModel`, `defaultThinkingLevel`. They stay in the file locally but never show up in `yadm status` or commits.
+The Pi settings alternates go through a `pi-settings` git clean filter (`.pi/agent/.gitattributes`, configured by `yadm bootstrap`) that drops the keys Pi rewrites itself: `lastChangelogVersion`, `extensionChangelogVersions`, `defaultProvider`, `defaultModel`, `defaultThinkingLevel`. They stay in the file locally but never show up in `yadm status` or commits.
 `~/.claude/settings.json` uses a `claude-settings` filter the same way for `model` and `effortLevel` (written by `/model` and `/effort`); Claude's defaults (Opus 5.5, low effort) are pinned through `ANTHROPIC_MODEL` and `CLAUDE_CODE_EFFORT_LEVEL` in its `env` block.
 `git:github.com/bry-guy/pi-reload-all` registers `/reload-all` (and `~/script/pi-reload-all` triggers it from the shell) by writing `$XDG_STATE_HOME/pi/reload-all.trigger` so every live Pi session reloads when idle. It also adds `/restart` and `/restart-all`, which quit Pi and reopen the session in the same terminal to pick up Pi updates and code that survives a reload. The `pi()` function in `.zshrc` does the reopening, so a terminal needs `source ~/.zshrc` once before they work there.
 
@@ -206,6 +206,7 @@ Cross-platform background daemons and interval jobs are declared once in `~/.con
 - **Linux with `systemd --user`:** generates `~/.config/systemd/user/bryguy-<name>.service` (plus `.timer` for interval jobs) and enables via `systemctl --user enable --now` (disabling non-matching managed units)
 - **Headless containers without `systemd` (such as `tau`):** runs `~/script/user-services supervise` to manage matching daemons and interval jobs in one process
 - **Automatic sync on pull:** `~/.config/yadm/hooks/post_pull` (and `post_merge`) runs `~/script/user-services sync` automatically after every `yadm pull`
+- **Automatic pull on `tau`:** `dotfiles-pull` fast-forwards personal headless Linux machines to `origin/master` every 10 minutes over HTTPS, without an SSH key. It changes nothing if local edits are in the way, and logs why in `~/log/dotfiles-pull.log`
 
 ```sh
 ~/script/user-services list --all

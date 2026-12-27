@@ -4,8 +4,8 @@ set -euo pipefail
 setup_script="$HOME/script/setup"
 profile_dir="$HOME/script/brew/profiles"
 
-# Keep Pi's self-written state (changelog version, last model/thinking) out of the tracked settings.json.
-yadm gitconfig filter.pi-settings.clean "jq --indent 2 'del(.lastChangelogVersion, .defaultProvider, .defaultModel, .defaultThinkingLevel)'"
+# Keep Pi's self-written state (changelog versions, last model/thinking) out of the tracked settings.json.
+yadm gitconfig filter.pi-settings.clean "jq --indent 2 'del(.lastChangelogVersion, .extensionChangelogVersions, .defaultProvider, .defaultModel, .defaultThinkingLevel)'"
 yadm gitconfig filter.pi-settings.smudge cat
 # Same for Claude Code: model and effort choices (/model, /effort, /advisor, /fast, and env) stay per machine.
 yadm gitconfig filter.claude-settings.clean "jq --indent 2 'del(.model, .effortLevel, .modelSettings, .advisorModel, .fastMode, .env.ANTHROPIC_MODEL, .env.CLAUDE_CODE_EFFORT_LEVEL)'"
