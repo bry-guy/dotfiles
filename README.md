@@ -176,24 +176,24 @@ The Pi settings alternates go through a `pi-settings` git clean filter (`.pi/age
 
 ### Pi and Claude DMs
 
-Both Pi profiles load the private [`bry-guy/dms`](https://github.com/bry-guy/dms) package. After `yadm pull --ff-only`, start Pi once to install it. Pi-to-Pi DMs (`/bridge-to`) work out of the box with Homebrew Python 3.11+; they don't need Claude or launchd.
+Both Pi profiles load the private [`bry-guy/switchboard`](https://github.com/bry-guy/switchboard) package (formerly `dms`). After `yadm pull --ff-only`, start Pi once to install it. Pi-to-Pi DMs (`/dm-to`) work out of the box with Homebrew Python 3.11+; they don't need Claude or launchd.
 
 For Pi-to-Claude DMs on a Mac, first run the disposable native checks with the installed Claude Code executable. They use normal Claude startup authentication and network access, but do not ask the model to take a turn. Repeat them after Claude Code upgrades.
 
 ```sh
-dms="$HOME/.pi/agent/git/github.com/bry-guy/dms"
+switchboard="$HOME/.pi/agent/git/github.com/bry-guy/switchboard"
 brew_bin="$(brew --prefix)/bin"
-"$brew_bin/python3" -B "$dms/tests/integration.py" --native --claude-bin "$brew_bin/claude" &&
-  "$brew_bin/python3" -B "$dms/tests/dm_queue.py" --native --claude-bin "$brew_bin/claude"
+"$brew_bin/python3" -B "$switchboard/tests/integration.py" --native --claude-bin "$brew_bin/claude" &&
+  "$brew_bin/python3" -B "$switchboard/tests/dm_queue.py" --native --claude-bin "$brew_bin/claude"
 ```
 
-After both pass, quit Pi sessions using the broker and let it go idle. If replacing an existing DMs LaunchAgent, stop it first with `launchctl bootout "gui/$(id -u)/net.bryguy.dms"`; restarting a broker loses queued DMs. Only load the new agent once the socket is free:
+After both pass, quit Pi sessions using the broker and let it go idle. If replacing an existing LaunchAgent, stop it first with `launchctl bootout "gui/$(id -u)/net.bryguy.switchboard"` (or `net.bryguy.dms`, its old name; also delete `~/Library/LaunchAgents/net.bryguy.dms.plist`); restarting a broker loses queued DMs. Only load the new agent once the socket is free:
 
 ```sh
-agent="$HOME/Library/LaunchAgents/net.bryguy.dms.plist"
+agent="$HOME/Library/LaunchAgents/net.bryguy.switchboard.plist"
 test ! -e "/tmp/cc-socks-$(id -u)/bridge.sock" &&
   mkdir -p "${agent%/*}" &&
-  install -m 644 "$HOME/.config/dms/net.bryguy.dms.plist" "$agent" &&
+  install -m 644 "$HOME/.config/switchboard/net.bryguy.switchboard.plist" "$agent" &&
   launchctl bootstrap "gui/$(id -u)" "$agent"
 ```
 

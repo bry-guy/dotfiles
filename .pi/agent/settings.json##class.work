@@ -24,7 +24,7 @@
     "git:github.com/bry-guy/pi-background",
     "git:github.com/bry-guy/pi-projects",
     "git:github.com/bry-guy/pi-redaction",
-    "git:github.com/bry-guy/dms@0a52407baaa24cd9a9848c29bc5e28ece17803a3",
+    "git:github.com/bry-guy/switchboard@e980f6d7438f93f89da2103387828a876d63ac8f",
     "git:github.com/bry-guy/mem",
     "git:github.com/bry-guy/pi-reload-all"
   ],
@@ -85,16 +85,6 @@
     "darwin": "auto",
     "linux": "off",
     "linger": "30m"
-  },
-  "extensionChangelogVersions": {
-    "{\"source\":\"git:github.com/nicobailon/pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
-    "{\"source\":\"git:github.com/nicobailon/pi-web-access\",\"scope\":\"user\"}": "0.48.0",
-    "{\"source\":\"npm:@narumitw/pi-lsp\",\"scope\":\"user\"}": "0.49.14",
-    "{\"source\":\"npm:pi-lens\",\"scope\":\"user\"}": "4.6.1",
-    "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.9.0",
-    "{\"source\":\"npm:@gotgenes/pi-subagents\",\"scope\":\"user\"}": "27.0.0",
-    "{\"source\":\"npm:@diegopetrucci/pi-fast\",\"scope\":\"user\"}": "0.1.14",
-    "{\"source\":\"git:github.com/bry-guy/pi-redaction\",\"scope\":\"user\"}": "0.1.0"
   },
   "warnings": {
     "anthropicExtraUsage": false
