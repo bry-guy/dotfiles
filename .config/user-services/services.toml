@@ -50,7 +50,7 @@ log = "theme-sync.log"
 err_log = "theme-sync.err.log"
 
 [services.llama-embed]
-description = "Local Qwen3-Embedding llama-server on 127.0.0.1:8081 for mem"
+description = "Local Qwen3-Embedding llama-server on 127.0.0.1:8081 for mem; personal machines use Gemini instead"
 command = [
   "llama-server",
   "-hf", "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0",
@@ -65,7 +65,7 @@ command = [
 ]
 kind = "daemon"
 platforms = ["darwin", "linux-desktop"]
-identities = ["personal", "work"]
+identities = ["work"]
 requires = ["llama-server"]
 log = "llama-embed.log"
 err_log = "llama-embed.err.log"
