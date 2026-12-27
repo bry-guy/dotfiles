@@ -18,6 +18,13 @@ On work machines, load the `work-policies` skill before touching remote environm
 
 Load the `least-access` skill before loading secrets, deploying, or touching databases, clusters, cloud accounts, or production data; repos declare roles in a `## Roles` section of `AGENTS.md`.
 
+## Keep going
+
+- Finish the task. Take the obvious, reversible next step instead of offering it.
+- Stop only when the work is done and checked, a decision is truly mine, or you're stuck after trying alternatives.
+- Still ask first before merging, deploying, deleting, spending, publishing, installing tools, or using admin access, unless I've already approved it or other instructions allow it.
+- When you stop, say which of these it is in the first line.
+
 ## Links Bryan can open
 
 Bryan often reads replies in pi-web on his phone, so `localhost` links and bare paths don't open there.
