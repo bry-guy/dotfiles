@@ -6,6 +6,7 @@
 [include]
 		path = ~/.gitconfig.identity.local
 		path = ~/.gitconfig.darwin
+		path = ~/.gitconfig.darwin-personal
 [includeIf "hasconfig:remote.*.url:git@lumora.ghe.com:*/**"]
 		path = ~/.gitconfig.identity.work
 [includeIf "hasconfig:remote.*.url:ssh://git@lumora.ghe.com/**"]

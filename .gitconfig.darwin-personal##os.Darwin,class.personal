@@ -1,0 +1,11 @@
+# Personal Macs only (yadm alt): bry-guy repos use the gh login over HTTPS, so git doesn't wait on 1Password.
+# These prefixes are longer than the one in .gitconfig.darwin, so they win.
+[url "https://github.com/bry-guy/"]
+	insteadOf = https://github.com/bry-guy/
+	insteadOf = ssh://git@github.com/bry-guy/
+	insteadOf = git@github.com:bry-guy/
+# Dotfiles pushes keep the 1Password approval: tau pulls and runs what lands there.
+[url "ssh://git@github.com/bry-guy/dotfiles"]
+	pushInsteadOf = https://github.com/bry-guy/dotfiles
+	pushInsteadOf = ssh://git@github.com/bry-guy/dotfiles
+	pushInsteadOf = git@github.com:bry-guy/dotfiles

@@ -393,6 +393,10 @@ Tracked git config sets the personal identity (`Bryan Smith <bryan@bry-guy.net>`
 
 Tracked SSH config includes `~/.ssh/config.identity` and uses the 1Password SSH agent.
 
+Two things on a personal Mac skip 1Password, so agents and reconnects don't wait on Touch ID:
+- **`bry-guy` GitHub repos** use the `gh` login over HTTPS (`.gitconfig.darwin-personal`, selected by `local.class`). Pushes to this dotfiles repo still go over SSH with 1Password, because tau runs what lands here.
+- **`ssh tau`** uses `~/.ssh/tau`, an untracked key that only opens tau, on machines that have it. Agent-role shells don't use it.
+
 ### Host-based identity behavior
 - `github.com` uses the personal SSH key and personal git email
 - `lumora.ghe.com` uses the work SSH key and work git email
