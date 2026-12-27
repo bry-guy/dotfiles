@@ -1,5 +1,6 @@
-// Virtual models tier/advisor, tier/subagent and tier/notary: each tries its models in order
-// and skips a model (or a whole provider) for a while after it hits a rate limit or quota error.
+// Virtual models tier/main, tier/advisor, tier/subagent and tier/notary: each tries its models in order and skips a
+// model (or a whole provider) for a while after it hits a limit, loses its login, or is retired. The message that hit
+// the error is sent again to the next model.
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +10,12 @@ import { Box, Text } from "@earendil-works/pi-tui";
 type Level = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 const TIERS: Record<string, [string, Level][]> = {
   // Provider priority: google-ai-ultra -> antigravity -> anthropic -> openai-codex.
+  // The default for new sessions: first in enabledModels in settings.json##default.
+  main: [
+    ["google-ai-ultra/gemini-4-neon", "medium"],
+    ["antigravity/gemini-4-neon", "medium"],
+    ["anthropic/claude-opus-5-6", "medium"],
+  ],
   advisor: [
     ["google-ai-ultra/gemini-4-carbon", "xhigh"],
     ["antigravity/gemini-4-carbon", "xhigh"],
@@ -30,6 +37,9 @@ const TIERS: Record<string, [string, Level][]> = {
   ],
 };
 
+// Tiers whose thinking level can be changed in the session; the others always use the level listed above.
+const ADJUSTABLE: Record<string, Level[]> = { main: ["off", "low", "medium", "high", "xhigh"] };
+
 // Shared by every pi process and subagent on this machine, so one failure moves all of them along.
 // Keys are "provider/model" for one model, or "provider/*" when a plan allowance covers the whole provider.
 const COOLDOWN_FILE = join(homedir(), ".pi/agent/model-tiers-cooldown.json");
@@ -38,6 +48,14 @@ type Cooldown = { until: number; strikes: number; reason?: string };
 const LIMITED = /429|rate.?limit|quota|usage limit|insufficient|billing|exhausted|overloaded|529|allowance/i;
 // Plan allowances (monthly, weekly, 5-hour windows) run out for hours or days, and cover every model of the provider.
 const ALLOWANCE = /allowance|quota|usage limit|limit reached|insufficient|billing|credits|exhausted|out of (tokens|credits)|monthly|weekly|daily limit/i;
+// A login that expired or was revoked. It covers the whole provider.
+const LOGGED_OUT = /^\s*40[13]\b|authentication|unauthori[sz]ed|oauth|invalid.?(api.?key|grant)|not configured|no api key/i;
+// A model that was retired or renamed.
+const GONE = /^\s*404\b|unknown model|model\b.{0,80}(not found|not supported|not available|no longer|deprecated|retired)/i;
+// The antigravity bridge failed before the model produced anything.
+const BRIDGE_DOWN = /^ACP (stalled|session failed)/i;
+// How long to skip a logged-out provider or retired model before checking it again.
+const RECHECK_MS = 3_600_000;
 // Untried for 1h, then 5h, 24h, 72h, and a week while the provider keeps failing.
 const LADDER_HOURS = [1, 5, 24, 72, 168];
 // A failure this long after the last lockout ended starts the ladder again.
@@ -94,16 +112,19 @@ const coolingUntil = (all: Record<string, Cooldown>, key: string) =>
 
 /** Records a failed request and returns the new lockout, or undefined when the error isn't worth one. */
 function recordFailure(key: string, error = "", { anyError = false } = {}): { key: string; until: number; strikes: number } | undefined {
-  if (!LIMITED.test(error) && !anyError) return undefined;
+  const broken = LOGGED_OUT.test(error) || GONE.test(error);
+  if (!LIMITED.test(error) && !broken && !BRIDGE_DOWN.test(error) && !anyError) return undefined;
   const now = Date.now();
   const all = read();
-  const allowance = ALLOWANCE.test(error);
-  const target = allowance ? providerKey(key) : key;
+  // A per-model credit requirement (Claude Fable) says nothing about the provider's other models.
+  const allowance = !broken && ALLOWANCE.test(error) && !/credits are required for this model/i.test(error);
+  const target = allowance || LOGGED_OUT.test(error) ? providerKey(key) : key;
   const prev = all[target];
   const strikes = prev && prev.until + STRIKE_MEMORY_MS > now ? prev.strikes + 1 : 1;
   const resetAt = parseResetAt(error, now);
   let until: number;
-  if (resetAt) until = resetAt + 30_000;
+  if (broken) until = now + RECHECK_MS;
+  else if (resetAt) until = resetAt + 30_000;
   else if (allowance) until = now + LADDER_HOURS[Math.min(strikes, LADDER_HOURS.length) - 1] * 3_600_000;
   else until = now + (LIMITED.test(error) ? 5 : 2) * 60_000;
   // Another process may already hold a longer lockout; never shorten it.
@@ -136,6 +157,9 @@ function fromNow(at: number, now = Date.now()) {
 
 /** Turns a provider error into a short phrase for display. */
 export function why(reason = ""): string {
+  if (LOGGED_OUT.test(reason)) return "login expired or missing";
+  if (GONE.test(reason)) return "model retired or unknown";
+  if (BRIDGE_DOWN.test(reason)) return "not responding";
   if (/monthly/i.test(reason)) return "monthly allowance used up";
   if (/weekly/i.test(reason)) return "weekly allowance used up";
   if (/daily/i.test(reason)) return "daily limit reached";
@@ -197,7 +221,9 @@ function tierUsers(): Record<string, string[]> {
       }
     };
     const settings = JSON.parse(readFileSync(join(homedir(), ".pi/agent/settings.json"), "utf8"));
-    for (const [top, v] of Object.entries(settings)) walk(v, top);
+    for (const [top, v] of Object.entries(settings)) if (top !== "enabledModels") walk(v, top);
+    const first = settings.enabledModels?.[0];
+    if (typeof first === "string" && first.startsWith("tier/")) add(first.slice(5).split(":")[0], "new sessions");
   } catch {}
   try {
     const advisor = JSON.parse(readFileSync(join(homedir(), ".config/rpiv-advisor/advisor.json"), "utf8"));
@@ -294,9 +320,11 @@ export default function (pi: ExtensionAPI) {
       provider: "tier",
       id,
       name: `tier ${id}`,
-      contextWindow: 272_000,
+      contextWindow: id === "main" ? 1_000_000 : 272_000,
+      ...(ADJUSTABLE[id] && { thinkingLevels: ADJUSTABLE[id] }),
       route(request: any, ctx: any) {
-        if (request.reason === "retry" && request.failed) {
+        // message_end has usually recorded this failure already; recording it twice would double the lockout.
+        if (request.reason === "retry" && request.failed && coolingUntil(read(), keyOf(request.failed.model)) <= Date.now()) {
           recordFailure(keyOf(request.failed.model), request.failed.message?.errorMessage ?? "", { anyError: true });
         }
         const statuses = statusOf(order, ctx.modelRegistry, read());
@@ -305,12 +333,13 @@ export default function (pi: ExtensionAPI) {
         const previous = request.reason === "continuation" && request.previous
           && statuses.find((s) => s.state === "ready" && s.key === keyOf(request.previous.model));
         const chosen = previous || pick(statuses)!;
-        return { model: chosen.model, thinkingLevel: chosen.level };
+        return { model: chosen.model, thinkingLevel: ADJUSTABLE[id] ? request.thinkingLevel : chosen.level };
       },
     } as any);
   }
 
-  // Errors pi does not retry (hard quota) never reach route(); note them for the next request.
+  // Pi does not retry used-up quotas or lost logins. Record the failure, then reword the error as temporary so pi sends
+  // the message again and route() picks the next model.
   pi.on("message_end", (event: any, ctx: any) => {
     const m = event.message;
     if (m?.role !== "assistant") return;
@@ -324,6 +353,10 @@ export default function (pi: ExtensionAPI) {
     if (lockout && lockout.key.endsWith("/*") && ctx?.hasUI) {
       ctx.ui.notify(`${lockout.key.slice(0, -2)}: ${why(m.errorMessage)}; tier models skip it until ${when(lockout.until)}.`, "info");
     }
+    if (!lockout || ctx?.model?.provider !== "tier" || !TIERS[ctx.model.id]) return;
+    const next = pick(statusOf(TIERS[ctx.model.id], ctx.modelRegistry, read()));
+    if (next?.state !== "ready" || next.key === key) return;
+    return { message: { ...m, errorMessage: `${key}: ${why(m.errorMessage)}. Provider temporarily unavailable; trying ${next.key}.` } };
   });
 
   pi.registerEntryRenderer<Report>(ENTRY, (entry, _options, theme) => {
