@@ -19,6 +19,16 @@ identities = ["personal"]
 requires = ["yadm", "~/script/dotfiles-pull"]
 log = "dotfiles-pull.log"
 
+[services.secretary-triage]
+description = "Run secretary live inbox triage every 5 minutes on headless personal hosts"
+command = ["~/script/inbox", "triage", "--mode", "live"]
+kind = "interval"
+interval_seconds = 300
+platforms = ["linux-headless"]
+identities = ["personal"]
+requires = ["node", "gh", "~/script/inbox"]
+log = "secretary-triage.log"
+
 [services.pi-sync-host]
 description = "Expose local pi history, projects, and Herdr session spawn to pi-syncd"
 command = ["~/script/pi-sync-host"]
