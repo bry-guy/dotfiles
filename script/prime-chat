@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+// Thin CLI chat client attached to a Prime's persistent pi-web conversation (shared with pi-web & Discord).
+// Usage:
+//   prime-chat <prime>              # interactive REPL (also sets Herdr trust=prime metadata)
+//   prime-chat <prime> "message"    # single-shot send & print reply
+import { execFileSync } from "node:child_process";
+import readline from "node:readline";
+
+const PI_WEB_URL = (process.env.PI_WEB_URL || "https://pi.bry-guy.net").replace(/\/+$/, "");
+const HERDR_BIN = process.env.HERDR_BIN_PATH || "herdr";
+
+async function apiJson(path, init = {}) {
+  const res = await fetch(`${PI_WEB_URL}${path}`, {
+    ...init,
+    headers: {
+      ...(init.body ? { "content-type": "application/json" } : {}),
+      ...(init.headers || {}),
+    },
+    signal: AbortSignal.timeout(30_000),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body?.message || body?.error || `HTTP ${res.status}`);
+  return body;
+}
+
+function reportHerdrPrime(primeName) {
+  const paneId = process.env.HERDR_PANE_ID || "";
+  if (!paneId) return;
+  try {
+    execFileSync(HERDR_BIN, [
+      "pane", "report-metadata", paneId,
+      "--source", "custom:prime",
+      "--token", "trust=prime",
+      "--token", `session=${primeName}`,
+      "--token", `label=${primeName}`,
+    ], { stdio: "ignore", timeout: 3000 });
+  } catch {}
+}
+
+function extractText(record) {
+  if (!record || typeof record !== "object") return "";
+  if (typeof record.text === "string" && record.text.trim()) return record.text.trim();
+  if (typeof record.content === "string" && record.content.trim()) return record.content.trim();
+  if (Array.isArray(record.content)) {
+    return record.content
+      .filter(b => b && b.type === "text" && typeof b.text === "string")
+      .map(b => b.text)
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
+async function resolveConversation(primeName) {
+  const state = await apiJson("/api/state");
+  const projects = Array.isArray(state.projects) ? state.projects : [];
+  const proj = projects.find(p => p.name === primeName || p.group === primeName);
+  if (!proj) {
+    throw new Error(`Prime "${primeName}" is not synced as a pi-web project yet (check ${PI_WEB_URL}/api/prime-runner/overview).`);
+  }
+  const sessions = Array.isArray(proj.sessions) ? proj.sessions : [];
+  const existing = sessions.find(s => s.kind === "conversation" && (s.agent === primeName || s.name === primeName))
+    || sessions.find(s => s.kind === "conversation");
+  if (existing) return existing.id;
+
+  const created = await apiJson(`/api/projects/${encodeURIComponent(proj.id)}/sessions`, {
+    method: "POST",
+    body: JSON.stringify({ agent: primeName, kind: "conversation", name: primeName }),
+  });
+  if (!created?.id) throw new Error(`Could not create conversation session for prime "${primeName}".`);
+  return created.id;
+}
+
+function messageRecords(transcript) {
+  const recs = Array.isArray(transcript?.records) ? transcript.records : [];
+  return recs.filter(r => r.role === "user" || r.role === "assistant" || r.type === "user" || r.type === "assistant");
+}
+
+function roleOf(r) {
+  return r.role || r.type || "unknown";
+}
+
+async function waitForReply(sessionId, prevAssistantCount) {
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 1500));
+    const tx = await apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/transcript`);
+    const msgs = messageRecords(tx);
+    const assistants = msgs.filter(m => roleOf(m) === "assistant");
+    if (!tx.streaming && assistants.length > prevAssistantCount) {
+      return extractText(assistants[assistants.length - 1]);
+    }
+  }
+  return "(still running — check pi-web or re-open prime-chat)";
+}
+
+async function main() {
+  const primeName = (process.argv[2] || "").trim();
+  const singleShot = process.argv.slice(3).join(" ").trim();
+  if (!primeName || primeName === "-h" || primeName === "--help") {
+    console.log("Usage: prime-chat <prime> [message]");
+    process.exit(primeName ? 0 : 2);
+  }
+
+  reportHerdrPrime(primeName);
+  const sessionId = await resolveConversation(primeName);
+  const initialTx = await apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/transcript`);
+  const initialMsgs = messageRecords(initialTx);
+
+  if (singleShot) {
+    const prevCount = initialMsgs.filter(m => roleOf(m) === "assistant").length;
+    await apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/message`, {
+      method: "POST",
+      body: JSON.stringify({ text: singleShot, mode: "prompt", images: [] }),
+    });
+    const reply = await waitForReply(sessionId, prevCount);
+    console.log(reply);
+    return;
+  }
+
+  console.log(`\x1b[1;35m◆ prime:${primeName}\x1b[0m \x1b[2m(${PI_WEB_URL} · shared conversation ${sessionId.slice(0, 10)})\x1b[0m`);
+  for (const m of initialMsgs.slice(-6)) {
+    const text = extractText(m);
+    if (!text) continue;
+    const tag = roleOf(m) === "user" ? "\x1b[36myou\x1b[0m" : `\x1b[35m${primeName}\x1b[0m`;
+    console.log(`\n${tag}: ${text}`);
+  }
+  console.log("\n\x1b[2mType a message and press Enter (Ctrl+D to exit).\x1b[0m");
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: "\nyou > " });
+  rl.prompt();
+  rl.on("line", async line => {
+    const text = line.trim();
+    if (!text) { rl.prompt(); return; }
+    rl.pause();
+    try {
+      const tx = await apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/transcript`);
+      const prevCount = messageRecords(tx).filter(m => roleOf(m) === "assistant").length;
+      await apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/message`, {
+        method: "POST",
+        body: JSON.stringify({ text, mode: "prompt", images: [] }),
+      });
+      process.stdout.write(`\x1b[2m${primeName} thinking…\x1b[0m`);
+      const reply = await waitForReply(sessionId, prevCount);
+      process.stdout.write("\r\x1b[2K");
+      console.log(`\x1b[35m${primeName}\x1b[0m: ${reply}`);
+    } catch (err) {
+      console.error(`\x1b[31merror:\x1b[0m ${err?.message || err}`);
+    }
+    rl.resume();
+    rl.prompt();
+  });
+  rl.on("close", () => process.exit(0));
+}
+
+main().catch(err => {
+  console.error(`prime-chat: ${err?.message || err}`);
+  process.exit(1);
+});

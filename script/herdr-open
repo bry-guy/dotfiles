@@ -43,6 +43,33 @@ function loadItems() {
     }
   } catch {}
 
+  // 1b. Standing Primes (shared pi-web conversation via prime-chat)
+  try {
+    const piWebUrl = (process.env.PI_WEB_URL || "https://pi.bry-guy.net").replace(/\/+$/, "");
+    const raw = execFileSync("curl", ["-sfS", "--max-time", "1.5", `${piWebUrl}/api/prime-runner/overview`], {
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const primes = JSON.parse(raw || "{}")?.primes || [];
+    for (const p of primes) {
+      if (!p?.name) continue;
+      const desc = (p.description || "standing prime").slice(0, 48);
+      items.push({
+        kind: "prime",
+        icon: "◆",
+        badge: "prime",
+        color: "\x1b[35m",
+        target: p.name,
+        arg: p.name,
+        col1: p.name,
+        col2: p.model || "prime",
+        meta: desc,
+        search: `prime ${p.name} ${p.description || ""}`.toLowerCase(),
+      });
+    }
+  } catch {}
+
   // 2. Pi projects (married Herdr workspace; host orchestrator)
   if (existsSync(PROJECTS_DIR)) {
     for (const name of readdirSync(PROJECTS_DIR).sort()) {
@@ -159,11 +186,47 @@ function openOrFocusWs(label, cwd, openNewTab) {
   }
 }
 
+function openPrimeTab(primeName) {
+  const primeChatBin = join(HOME, "script", "prime-chat");
+  if (!HERDR_OK) {
+    spawnSync(primeChatBin, [primeName], { stdio: "inherit" });
+    return;
+  }
+  const workspaces = herdrJson(["workspace", "list"])?.workspaces || [];
+  let wsId = workspaces.find((w) => w.label === "primes")?.workspace_id;
+  if (!wsId) {
+    const created = herdrJson(["workspace", "create", "--cwd", HOME, "--label", "primes", "--focus"]);
+    wsId = created?.workspace?.workspace_id || created?.workspace_id;
+  } else {
+    herdrJson(["workspace", "focus", wsId]);
+  }
+  const createdTab = herdrJson([
+    "tab", "create", "--workspace", wsId, "--cwd", HOME, "--label", primeName, "--focus",
+  ]);
+  const paneId = createdTab?.pane?.pane_id || createdTab?.pane_id;
+  if (paneId) {
+    try {
+      herdrJson([
+        "pane", "report-metadata", paneId,
+        "--source", "custom:prime",
+        "--token", "trust=prime",
+        "--token", `session=${primeName}`,
+        "--token", `label=${primeName}`,
+      ]);
+      herdrJson(["pane", "send-text", paneId, `${primeChatBin} ${primeName}\n`]);
+    } catch {}
+  }
+}
+
 function launchSelection(item) {
   if (item.kind === "role") {
     const args = ["run", item.target, item.arg, "--tab"];
     if (process.env.AGENT_GRANTS_LOCAL === "1") args.push("--local");
     spawnSync(WRIT_BIN, args, { stdio: "inherit" });
+    return;
+  }
+  if (item.kind === "prime") {
+    openPrimeTab(item.target);
     return;
   }
   if (item.kind === "project") {
@@ -223,8 +286,8 @@ function render() {
 
   // Row 3: legend
   const legend = truncateText(
-    "🔒 role = openshell sandbox  ·  📁 project = host orchestrator  ·  ⚡ admin = host (~ or ~/dev)",
-    innerCols - 6, // 3 width-2 icons add +3 display columns over JS string length
+    "🔒 role  ·  ◆ prime  ·  📁 project  ·  ⚡ admin",
+    innerCols - 6,
   );
   lines.push(` \x1b[2m${legend}\x1b[0m`);
 
