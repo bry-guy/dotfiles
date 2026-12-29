@@ -362,6 +362,8 @@ if [[ -z $WORK ]]; then
 		export GEMINI_API_KEY=$(security find-generic-password -s gemini-api-key -a "$USER" -w 2>/dev/null)
 	fi
 	export PI_SYNC_SERVER_URL="${PI_SYNC_SERVER_URL:-https://pi-sync.bry-guy.net}"
+	# Agents in .pi/agent/agents must list codemode in tools: too, or Antigravity models lose their file and shell tools.
+	export AGY_BRIDGE_TOOLS="${AGY_BRIDGE_TOOLS:-codemode}"
 	export MEM_AUTO_JUDGE=1
 	export MEM_RADAR=1
 fi

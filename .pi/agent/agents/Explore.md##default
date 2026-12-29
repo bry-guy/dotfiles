@@ -1,7 +1,7 @@
 ---
 name: Explore
 description: Fast read-only search agent for locating code. Use it to find files by pattern, grep for symbols or keywords, or answer where something is defined and which files reference it. Do not use it for code review, design-doc auditing, cross-file consistency checks, or open-ended analysis.
-tools: read, bash, grep, find, ls
+tools: read, bash, grep, find, ls, codemode
 extensions: true
 skills: true
 model: tier/subagent

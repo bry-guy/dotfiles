@@ -174,6 +174,7 @@ Yadm selects `settings.json##class.work` on work machines (no Antigravity bridge
 The Pi settings alternates go through a `pi-settings` git clean filter (`.pi/agent/.gitattributes`, configured by `yadm bootstrap`) that drops the keys Pi rewrites itself: `lastChangelogVersion`, `extensionChangelogVersions`, `defaultProvider`, `defaultModel`, `defaultThinkingLevel`. They stay in the file locally but never show up in `yadm status` or commits.
 `~/.claude/settings.json` uses a `claude-settings` filter the same way for `model` and `effortLevel` (written by `/model` and `/effort`); Claude's defaults (Opus 5.5, low effort) are pinned through `ANTHROPIC_MODEL` and `CLAUDE_CODE_EFFORT_LEVEL` in its `env` block.
 `git:github.com/bry-guy/pi-reload-all` registers `/reload-all` (and `~/script/pi-reload-all` triggers it from the shell) by writing `$XDG_STATE_HOME/pi/reload-all.trigger` so every live Pi session reloads when idle. It also adds `/restart` and `/restart-all`, which quit Pi and reopen the session in the same terminal to pick up Pi updates and code that survives a reload. The `pi()` function in `.zshrc` does the reopening, so a terminal needs `source ~/.zshrc` once before they work there.
+On personal machines, `.zshrc` sets `AGY_BRIDGE_TOOLS=codemode`, so Antigravity models call Pi's tools from `codemode` scripts instead of one at a time. The variable wins over `/agy bridge`, which saves its value but has no effect while the variable is set; use `AGY_BRIDGE_TOOLS=all pi` for one session. An agent in `.pi/agent/agents/` needs `codemode` in its `tools:` list, or Antigravity models can't call its file and shell tools.
 
 ### Pi and Claude DMs
 
@@ -437,3 +438,4 @@ The direction is:
 - prefer `op read`, `op run`, or targeted shell loading
 - keep machine-global secrets in the appropriate 1Password vault
 
+`OPENROUTER_API_KEY` comes from the macOS Keychain on personal Macs (`.zshrc`), and from the environment the cluster sets on machines such as `tau`.
