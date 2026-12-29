@@ -11,7 +11,7 @@ import { Box, Text } from "@earendil-works/pi-tui";
 type Level = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 const TIERS: Record<string, [string, Level][]> = {
   // Provider priority: google-ai-ultra -> antigravity -> anthropic -> openai-codex. The exception is notary: its many
-  // small background calls go to a cheap metered model and stay off Antigravity, where each one adds thousands of tokens.
+  // small background calls go to cheap metered models and stay off Antigravity, where each one adds thousands of tokens.
   // The default for new sessions: first in enabledModels in settings.json##default.
   main: [
     ["google-ai-ultra/gemini-4-neon", "medium"],
@@ -32,6 +32,7 @@ const TIERS: Record<string, [string, Level][]> = {
   ],
   notary: [
     ["openrouter/deepseek/deepseek-v4.1-flash-1214", "off"],
+    ["google/gemini-3.5-flash-lite", "minimal"], // The lowest level it has. Paid through GEMINI_API_KEY, not the Ultra quota.
     ["anthropic/claude-haiku-5-5", "off"],
     ["openai-codex/gpt-6-luna", "off"],
   ],
@@ -52,10 +53,11 @@ type Cooldown = { until: number; strikes: number; reason?: string };
 const LIMITED = /429|rate.?limit|quota|usage limit|insufficient|billing|exhausted|overloaded|529|allowance/i;
 // Plan allowances (monthly, weekly, 5-hour windows) run out for hours or days, and cover every model of the provider.
 const ALLOWANCE = /allowance|quota|usage limit|limit reached|insufficient|billing|credits|exhausted|out of (tokens|credits)|monthly|weekly|daily limit/i;
-// A login that expired or was revoked. It covers the whole provider.
-const LOGGED_OUT = /^\s*40[13]\b|authentication|unauthori[sz]ed|oauth|invalid.?(api.?key|grant)|not configured|no api key/i;
+// A login that expired or was revoked. It covers the whole provider. Google's errors arrive as JSON with a "code" field,
+// and it answers a bad key with a 400.
+const LOGGED_OUT = /^\s*40[13]\b|"code":\s*40[13]\b|api key (not valid|expired)|authentication|unauthori[sz]ed|oauth|invalid.?(api.?key|grant)|not configured|no api key/i;
 // A model that was retired or renamed.
-const GONE = /^\s*404\b|unknown model|model\b.{0,80}(not found|not supported|not available|no longer|deprecated|retired)/i;
+const GONE = /^\s*404\b|"code":\s*404\b|unknown model|model\b.{0,80}(not found|not supported|not available|no longer|deprecated|retired)/i;
 // The antigravity bridge failed before the model produced anything.
 const BRIDGE_DOWN = /^ACP (stalled|session failed)/i;
 // How long to skip a logged-out provider or retired model before checking it again.
