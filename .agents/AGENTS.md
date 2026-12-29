@@ -60,4 +60,4 @@ For any GitHub PR or PR-stack review, load `pr-review` first so unresolved threa
 
 ## Advisor
 
-Follow the `advisor-discipline` skill for when and how to consult the advisor (in Claude Code, the `advisor` subagent with a curated brief, not the built-in tool); load it when drafting a plan for multi-step work. Default: one review of the plan before execution, none to confirm completion.
+Follow the `advisor-discipline` skill for when and how to consult the advisor (the `advisor` subagent with a curated brief, in both pi and Claude Code; not Claude Code's built-in tool); load it when drafting a plan for multi-step work. Default: one review of the plan before execution, none to confirm completion.

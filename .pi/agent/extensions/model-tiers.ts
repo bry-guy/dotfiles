@@ -225,10 +225,6 @@ function tierUsers(): Record<string, string[]> {
     const first = settings.enabledModels?.[0];
     if (typeof first === "string" && first.startsWith("tier/")) add(first.slice(5).split(":")[0], "new sessions");
   } catch {}
-  try {
-    const advisor = JSON.parse(readFileSync(join(homedir(), ".config/rpiv-advisor/advisor.json"), "utf8"));
-    if (typeof advisor.modelKey === "string" && advisor.modelKey.startsWith("tier/")) add(advisor.modelKey.slice(5), "advisor tool");
-  } catch {}
   return users;
 }
 
