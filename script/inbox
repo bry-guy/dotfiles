@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+candidates=()
+if [[ -n "${PRIME_RUNNER_DIR:-}" ]]; then
+  candidates+=("$PRIME_RUNNER_DIR/bin/inbox.js")
+fi
+candidates+=(
+  "$HOME/dev/prime-runner/bin/inbox.js"
+  "$HOME/.pi/agent/git/github.com/bry-guy/prime-runner/bin/inbox.js"
+  "$HOME/dev/scratch/prime-runner/bin/inbox.js"
+)
+
+for bin in "${candidates[@]}"; do
+  if [[ -f "$bin" ]]; then
+    exec node "$bin" "$@"
+  fi
+done
+
+echo "inbox: prime-runner checkout not found (clone bry-guy/prime-runner to ~/dev/prime-runner or set PRIME_RUNNER_DIR)" >&2
+exit 1
