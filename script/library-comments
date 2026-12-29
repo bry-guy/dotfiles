@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""
+Read, reply to, and resolve highlight comments on bry-guy's Library docs.
+
+Examples:
+  library-comments list                           # all open comments across all docs
+  library-comments list mem-model-b-architecture  # open comments for one doc
+  library-comments list --all                     # include resolved comments
+  library-comments show 12
+  library-comments reply 12 "Updated the diagram — does this match what you wanted?" --author agent
+  library-comments resolve 12 --version 6 --note "Clarified StartAfter retry behavior"
+  library-comments reopen 12
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_CANDIDATES = [
+    "https://library.bry-guy.net",
+    "https://bryans-macbook-pro.tail9e13b.ts.net",
+    "http://127.0.0.1:18460",
+]
+
+
+def probe_health(base_url: str, timeout: float = 2.0) -> bool:
+    try:
+        req = urllib.request.Request(base_url.rstrip("/") + "/healthz", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                return data.get("status") == "ok"
+    except Exception:
+        return False
+    return False
+
+
+def resolve_server(explicit: str | None) -> str:
+    if explicit:
+        return explicit.rstrip("/")
+    env_url = os.environ.get("LIBRARY_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    for url in DEFAULT_CANDIDATES:
+        if probe_health(url):
+            return url
+    sys.exit("No reachable Library server found. Pass --server URL or set LIBRARY_URL.")
+
+
+def req_json(server: str, path: str, method: str = "GET", payload: dict | None = None) -> dict:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json; charset=utf-8"} if data is not None else {}
+    req = urllib.request.Request(server + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        sys.exit(f"HTTP {e.code} {method} {path}: {body}")
+
+
+def parse_id(raw: str) -> int:
+    return int(raw.strip().lstrip("#"))
+
+
+def print_comment(c: dict, server: str) -> None:
+    sec = f" · {c['section_title']}" if c.get("section_title") else ""
+    src_bits = [b for b in (c.get("source_repo"), c.get("source_path")) if b]
+    src = f"  source: {' / '.join(src_bits)}" if src_bits else ""
+    status_tag = c["status"].upper()
+    print(f"#{c['id']} [{status_tag}] {c['slug']} v{c['version']} (latest v{c.get('latest_version', c['version'])}){sec}")
+    if src:
+        print(src)
+    print(f"  link: {server}{c['url']}")
+    if c.get("quote") and c["quote"] != "(page note)":
+        print(f"  quote: \"{c['quote']}\"")
+    print(f"  {c.get('author', 'bryan')} ({c.get('created_at', '')[:16]}): {c['body']}")
+    for r in c.get("replies") or []:
+        print(f"    ↳ {r.get('author', 'bryan')} ({r.get('created_at', '')[:16]}): {r['body']}")
+    if c["status"] == "resolved":
+        rv = f" in v{c['resolved_version']} ({server}{c['resolved_url']})" if c.get("resolved_version") else ""
+        ref = f" · ref: {c['resolved_ref']}" if c.get("resolved_ref") else ""
+        print(f"  resolved by {c.get('resolved_by', 'agent')}{rv}{ref}")
+        if c.get("resolution_note"):
+            print(f"  note: {c['resolution_note']}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Inspect, reply to, and resolve bry-guy/library doc comments")
+    ap.add_argument("--server", help="Library base URL")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_list = sub.add_parser("list", help="List comments (defaults to open comments across all docs)")
+    p_list.add_argument("slug", nargs="?", help="Optional doc slug filter")
+    p_list.add_argument("--all", action="store_true", help="Include resolved comments")
+    p_list.add_argument("--resolved", action="store_true", help="Show only resolved comments")
+    p_list.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    p_show = sub.add_parser("show", help="Show one comment thread by ID")
+    p_show.add_argument("id", help="Comment ID (e.g. 12 or #12)")
+    p_show.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    p_reply = sub.add_parser("reply", help="Add a reply to a comment thread")
+    p_reply.add_argument("id", help="Comment ID")
+    p_reply.add_argument("body", help="Reply text")
+    p_reply.add_argument("--author", default="agent", help="Author label (default: agent)")
+
+    p_res = sub.add_parser("resolve", help="Mark one or more comments resolved with optional revision link")
+    p_res.add_argument("ids", nargs="+", help="Comment ID(s) to resolve")
+    p_res.add_argument("--version", type=int, default=None, help="Library doc version number that resolves this comment")
+    p_res.add_argument("--ref", default="", help="Optional git commit SHA, PR URL, or reference")
+    p_res.add_argument("--note", default="", help="Short summary of what changed to address the comment")
+    p_res.add_argument("--author", default="agent", help="Resolved-by label (default: agent)")
+
+    p_reopen = sub.add_parser("reopen", help="Reopen a resolved comment")
+    p_reopen.add_argument("id", help="Comment ID")
+
+    p_del = sub.add_parser("delete", help="Delete a comment thread")
+    p_del.add_argument("id", help="Comment ID")
+
+    args = ap.parse_args()
+    server = resolve_server(args.server)
+
+    if args.cmd == "list":
+        status = "all" if args.all else ("resolved" if args.resolved else "open")
+        if args.slug:
+            path = f"/api/sites/{urllib.parse.quote(args.slug)}/comments?status={status}"
+        else:
+            path = f"/api/comments?status={status}"
+        res = req_json(server, path)
+        comments = res.get("comments", [])
+        if args.json:
+            print(json.dumps(comments, indent=2))
+            return
+        if not comments:
+            scope = f" on {args.slug}" if args.slug else ""
+            print(f"No {status} comments{scope}.")
+            return
+        for idx, c in enumerate(comments):
+            if idx > 0:
+                print()
+            print_comment(c, server)
+        return
+
+    if args.cmd == "show":
+        c = req_json(server, f"/api/comments/{parse_id(args.id)}")
+        if args.json:
+            print(json.dumps(c, indent=2))
+        else:
+            print_comment(c, server)
+        return
+
+    if args.cmd == "reply":
+        c = req_json(
+            server,
+            f"/api/comments/{parse_id(args.id)}/replies",
+            method="POST",
+            payload={"body": args.body, "author": args.author},
+        )
+        print(f"Replied to #{c['id']} ({c['slug']} v{c['version']})")
+        return
+
+    if args.cmd == "resolve":
+        for raw_id in args.ids:
+            cid = parse_id(raw_id)
+            payload: dict[str, object] = {
+                "resolved_by": args.author,
+                "resolution_note": args.note,
+                "resolved_ref": args.ref,
+            }
+            if args.version is not None:
+                payload["resolved_version"] = args.version
+            c = req_json(server, f"/api/comments/{cid}/resolve", method="POST", payload=payload)
+            rv = f" -> {server}{c['resolved_url']}" if c.get("resolved_url") else ""
+            print(f"Resolved #{c['id']} ({c['slug']}){rv}")
+        return
+
+    if args.cmd == "reopen":
+        c = req_json(server, f"/api/comments/{parse_id(args.id)}/reopen", method="POST", payload={})
+        print(f"Reopened #{c['id']} ({c['slug']})")
+        return
+
+    if args.cmd == "delete":
+        res = req_json(server, f"/api/comments/{parse_id(args.id)}", method="DELETE")
+        print(f"Deleted #{res['id']}")
+        return
+
+
+if __name__ == "__main__":
+    main()

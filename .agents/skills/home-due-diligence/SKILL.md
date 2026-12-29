@@ -14,11 +14,11 @@ Turn any home listing or street address into a **primary-source-verified, standa
 ## 1. Editorial & Craft Standards (Non-Negotiable)
 
 1. **Strictly self-contained by default.** Never reference other homes, other listings, or other explainers (no *"compared to..."*, *"brighter than..."*, or *"lowest of all three"*) unless the user explicitly asks for a side-by-side comparison. Every deck must stand cleanly on its own.
-2. **Zero redundancy across slides — target 14–16 focused slides.** Every slide owns **one clear job**. Do not pad the deck or repeat the same facts across multiple chapters (especially recorded covenants/HOA rules: tease them in one high-level sentence in Overview, cover them thoroughly ONCE inside the combined Living Rules + scanned-document slide, and link back rather than re-listing every clause on Pros/Cons and Checklist).
+2. **Zero redundancy across chapters — scrollable editorial layout.** Build as a calm scrollable editorial document (`interactive-explainer/template.html`: minimal sticky topbar with `Contents` + `◐` toggle, `680px` prose + `1040px` wide visual breakouts, no slide chrome or containeritis). Every chapter owns **one clear job**. Do not repeat the same facts across chapters (especially recorded covenants/HOA rules: tease them in one sentence in Overview, cover them thoroughly ONCE inside Living Rules + scanned-document section, and link back rather than re-listing every clause later).
 3. **Conversational, plain-English prose with progressive disclosure.**
    - Write complete, natural sentences like a sharp advisor explaining what is genuinely interesting, what is good, and what is bad about the house — **never telegraphic bullet fragments or acronym soup**.
    - Define every legal, planning, or geologic term in plain English before or beside using it (e.g., *Seismic Site Class C–D*, *liquefaction*, *reconveyance*, *easement*, *setback*, *bridge loan Deed of Trust*, *stormwater watershed tier*). Never leave raw codes like `SAMW`, `HRTA`, `AVG-`, or `ERU` unexplained.
-   - Use clean expandable **`<details class="more">`** progressive-disclosure panels for statutory citations, full 10-district tax tables, permit square-footage math, and ray-tracing methodology so every slide stays visually calm and fits cleanly inside `1440×900` without scrolling.
+   - Use quiet expandable **`<details class="note">`** progressive-disclosure panels for statutory citations, full 10-district tax tables, permit square-footage math, and ray-tracing methodology so every chapter stays visually calm and scannable.
 4. **Primary public records beat listing copy every time.** Never trust MLS/Redfin/Zillow text alone for square footage, bedrooms/baths, schools, zoning, HOA/CC&Rs, water/sewer utilities, seller motivation, or sun exposure. Verify every claim against County Assessor, County Auditor PDF scans, live GIS REST endpoints, official permitting portals, and state/federal hazard maps — and state every discrepancy clearly.
 5. **Real Floor Plans ONLY — NEVER Fabricate or Guess an Interior Layout — Plus Mandatory Overhead Winter/Summer Sun Path.**
    - **ZERO FAKE BOXES OR INVENTED ROOM LAYOUTS.** Never draw conceptual/guessed SVG room grids or assume where interior rooms, kitchens, garages, or walls sit.
@@ -93,9 +93,9 @@ Run [`scripts/sun_audit.py`](scripts/sun_audit.py) centered on the **actual hous
 
 ## 3. Lean 5-Chapter, 15-Slide Architecture (Zero Redundancy)
 
-Keep every standalone home deck tight (~14–16 slides across 5 chapters), with every slide owning one clear job and using `<details class="more">` for deeper tables and statutory details:
+Keep every standalone home editorial report tight across 5 clear chapters (`section.chapter[id]`), with every section owning one clear job and using `<details class="note">` for deeper tables and statutory details:
 
-| Ch | Chapter Title | Distinct Slides (15-Slide Baseline) |
+| Ch | Chapter Title | Sections (Scrollable Editorial Baseline) |
 |---|---|---|
 | **1** | `1. Overview` | **01. The Story at a Glance:** Hero street photo (lightbox) + interactive 4-highlight switcher explaining the 4 biggest primary-record discoveries (brief teasers only — no clause lists!) + 4-stat summary strip.<br>**02. Neighborhood, Utilities & Surrounding Land:** Clickable 1-mile context map + municipal utilities & watershed status + nearby public parkland vs. adjacent private tracts (`<details>` for zoning).<br>**03. Daily Family Life: Schools, Playgrounds, Groceries & Walk/Bike:** Interactive 4-tab explorer with data charts covering **(a) Schools & Bussing** (official OSPI ELA/Math/Science & graduation vs. state avg, exact road miles, yellow-bus & youth transit eligibility), **(b) Nearest Playgrounds & Parks** (verified municipal parks GIS distinguishing equipped playgrounds vs. trail-only open spaces), **(c) Nearest Groceries**, and **(d) Walk & Bike** (exact miles + real USGS DEM vertical climb returning home + municipal bike-route/trail GIS to Downtown, Fairhaven, Lake Padden, etc.). |
 | **2** | `2. House & Lot` | **04. Real Architectural Floor Plans:** Interactive level-by-level viewer embedding the **actual full-res MLS floor-plan scans** (e.g., CubiCasa Main / Upper / Lower plans) + official `Assessor Measurement Sketch` — with explicit compass orientation notes & `<details>` bed/bath/permit reconciliation. *(Never draw fake room boxes; if no interior floor plan exists anywhere, show only the real Assessor sketch + honest room list.)*<br>**05. True-to-Scale Lot Geometry & Easements:** Strict `1:1` SVG from exact GIS polygon (`Setbacks & Easements` / `House, Drive & Trees` / `Neighbors` toggles) + clickable `Final Plat / Tax Map` switcher + `<details>` exact boundaries & storm-drain rules.<br>**06. Slope, Retaining Walls & Natural Hazards:** `1:1 / 2×` bare-earth slope cross-section + plain-English hazard checks (FEMA, wetlands, landslides, seismic/liquefaction with `<details>` definitions) + site-specific physical watch items.<br>**07. Visual History & Key Listing Photos:** Interactive `Street Photos` / `GIS Aerials` / `Key MLS Photos` switcher highlighting exterior upkeep, neighboring land changes, and actual view/yard/garage reality. |
@@ -103,7 +103,7 @@ Keep every standalone home deck tight (~14–16 slides across 5 chapters), with 
 | **4** | `4. Title, Money & Permits` | **10. Ownership, Title & Active Liens / Seller Motivation:** Clickable ownership & financing timeline + clickable scanned primary deed/bridge loan document + `<details>` payoff floor & FIRPTA check.<br>**11. Valuation History & Annual Tax Estimator:** 2008–present valuation chart vs. prior sales & ask + interactive closing-price tax slider + `<details>` full paid tax-district table.<br>**12. Official Permits & Major System Ages:** Filterable official permit table + visual Major System Age bar chart (roof, HVAC, water heater, retaining walls, siding) + plain-English closeout/gap explanation. |
 | **5** | `5. Rules & Offer` | **13. Living Rules: Recorded Covenants & "Can I Do This Project?" (Single Source of Truth):** Interactive 6-project switcher synthesizing City/County code, private covenants, and seasonal timing paired directly with the clickable scanned covenant/HOA page + `<details>` enforcement & renewal rules (zero repetition across chapters!).<br>**14. Honest Pros, Trade-Offs & Unknowns:** Balanced 3-column synthesis strictly about *this* home: What Is Genuinely Strong / Real Trade-Offs & Risks / What Must Be Verified In Person.<br>**15. Pre-Offer Strategy & Persisted Checklist:** Interactive offer posture pills + listing-agent questions + `localStorage`-persisted 7-item checklist + **"Copy Summary"** button. |
 
-*(Only add an extra slide if the specific home has a major unique issue — e.g., raw lake drinking-water intake, lot-consolidation risk, or an active zoning/UGA transition — keeping total length ≤ 17 slides.)*
+*(Only add an extra section if the specific home has a major unique issue — e.g., raw lake drinking-water intake, lot-consolidation risk, or an active zoning/UGA transition.)*
 
 ---
 
@@ -139,15 +139,15 @@ Keep every standalone home deck tight (~14–16 slides across 5 chapters), with 
 
 ## 5. Mandatory Quality Gate Before Delivery
 
-Run [`scripts/verify_deck.py`](scripts/verify_deck.py) before delivering any deck:
+Run `~/.agents/skills/interactive-explainer/scripts/verify_explainer.py` (or [`scripts/verify_deck.py`](scripts/verify_deck.py), which delegates to it) before delivering any report:
 
 ```bash
-uv run python ~/.agents/skills/home-due-diligence/scripts/verify_deck.py /path/to/deck.html --screenshots /tmp/verify_<slug> --key-slides 1,3,4,5,7,8,9,11,12,15
+uv run --with playwright python ~/.agents/skills/interactive-explainer/scripts/verify_explainer.py /path/to/report.html --screenshots /tmp/verify_<slug>
 ```
 
-1. **Zero automated defects across default AND interactive states:** `0` console/page errors, `0` broken images, `0` overflow (`scrollHeight <= clientHeight + 2`) at BOTH `1440×900` and `2560×1440` in BOTH Light and Dark mode, `0` SVG text clips, and **`0` pairwise SVG `<text>` overlaps**.
+1. **Zero automated defects across default AND interactive states:** `0` console/page errors, `0` broken images, `0` horizontal overflow (`docScrollW <= docClientW + 1`) across Desktop (`1440×900`, `2560×1440`) and Mobile (`390×844` portrait, `844×390` & `667×375` landscape) in Light and Dark mode, `0` SVG text clips, and **`0` pairwise SVG `<text>` overlaps**.
 2. **Self-containment & plain-English prose audit:** Verify zero references to other houses/explainers (unless comparison was explicitly requested) and zero undefined acronyms or telegraphic fragments.
-3. **Visual screenshot inspection:** Open and visually inspect the captured Light & Dark PNGs of every custom visual slide (Overview, Floor Plans, Site Blueprint, Slope, Overhead Winter/Summer Sun Path, Seasonal Sun Explorer, Timeline, Permits/CapEx, Covenants, Strategy/Checklist). Fix any text clipping against shapes, wrapped toggle bars, or crowded labels, then re-verify cleanly.
+3. **Visual screenshot inspection:** Open and visually inspect captured Light & Dark desktop and mobile PNGs across key chapters (Overview, Floor Plans, Site Blueprint, Slope, Overhead Winter/Summer Sun Path, Seasonal Sun Explorer, Timeline, Permits/CapEx, Covenants, Strategy/Checklist). Fix any text clipping, crowded labels, or layout issues, then re-verify cleanly.
 
 After the gate passes, publish the deck on personal machines and give Bryan the Library link. Reuse the slug for later versions of the same property:
 

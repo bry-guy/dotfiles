@@ -56,7 +56,8 @@ Turn a homeowner's street address into a **primary-source-verified, comp-driven 
 4. **Phase 4 — Verified Comps Matrix & Condition Adjustments:**
    - Enrich 8–12 closely matched recent closed sales (plus notable active/pending competitors) with exact sale date, price, $/sf, DOM, beds/baths, finished sq ft, lot size, parking, and condition/update notes.
    - Explicitly adjust comps for the subject home's real unrecorded advantages (e.g., Central A/C, premium hardened wood floors, hardscaped outdoor kitchen/deck, finished flex TV room) and minor wear items.
-5. **Phase 5 — Pre-Listing Prep ROI & Beat-Median-DOM Playbook (12–14 Slide Interactive HTML):**
+5. **Phase 5 — Pre-Listing Prep ROI & Beat-Median-DOM Playbook (Scrollable Editorial HTML):**
+   Build on `interactive-explainer/template.html` (`680px` prose + `1040px` wide breakouts, sticky topbar with `Contents` + `◐` toggle, no slide chrome) with focused chapters:
    - **01 · Executive Pricing Verdict & Seller Dashboard** (recommended list range, expected close band, target DOM, net equity)
    - **02 · Your Home Today: Public Record vs. Actual Upgrades** (aerial + context map + side-by-side table showing what Assessor/Redfin miss vs. your real post-purchase value-adds + NR zoning upside)
    - **03 · 1–2 Year Micro-Market & Seasonal Curve** (primary County quarterly median chart + Redfin/NWMLS YoY & DOM indicators + Spring vs. Winter timing math)

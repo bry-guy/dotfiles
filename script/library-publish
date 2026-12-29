@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
 Publish standalone HTML explainers/websites to bry-guy's Library (with automatic version history),
+optionally resolving open Library comments against the newly published revision,
 or mirror all sites & historical versions between two Library instances.
 
 Examples:
-  library-publish facts/docs/parkhurst-4522-renovation-plan.html --category home --note "Added basement, yard & catio"
+  library-publish docs/model-b-architecture.html --category software --note "Editorial rework"
+  library-publish docs/model-b-architecture.html --note "Addressed cursor feedback" --resolve 4,5 --resolve-note "Clarified StartAfter retry behavior"
   library-publish --list
   library-publish --mirror-from http://127.0.0.1:18460 --to https://library.bry-guy.net
 """
@@ -16,6 +18,7 @@ import json
 import mimetypes
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -75,6 +78,51 @@ def infer_slug(path: Path) -> str:
     return re.sub(r"[^a-z0-9]+", "-", path.stem.lower()).strip("-")
 
 
+def infer_git_source(file_path: Path) -> tuple[str | None, str | None]:
+    """Infer (repo_name, repo_relative_path) when file_path lives inside a git repository."""
+    try:
+        top = subprocess.check_output(
+            ["git", "-C", str(file_path.parent), "rev-parse", "--show-toplevel"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        ).strip()
+        if not top:
+            return None, None
+        top_p = Path(top).resolve()
+        rel = file_path.resolve().relative_to(top_p)
+        return top_p.name, str(rel)
+    except Exception:
+        return None, None
+
+
+def resolve_comment_id(
+    server: str,
+    comment_id: int,
+    *,
+    resolved_version: int | None,
+    resolution_note: str = "",
+    resolved_ref: str = "",
+    resolved_by: str = "agent",
+) -> dict:
+    payload: dict[str, object] = {
+        "resolved_by": resolved_by,
+        "resolution_note": resolution_note,
+        "resolved_ref": resolved_ref,
+    }
+    if resolved_version is not None:
+        payload["resolved_version"] = int(resolved_version)
+    raw = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{server}/api/comments/{int(comment_id)}/resolve",
+        data=raw,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def publish_file(
     server: str,
     file_path: Path,
@@ -92,6 +140,11 @@ def publish_file(
 ) -> dict:
     data = inline_images(file_path.read_bytes(), file_path.parent)
     final_slug = slug or infer_slug(file_path)
+    if source_repo is None and source_path is None:
+        inferred_repo, inferred_path = infer_git_source(file_path)
+        source_repo = inferred_repo
+        source_path = inferred_path
+
     params: dict[str, str] = {"slug": final_slug}
     if title:
         params["title"] = title
@@ -126,7 +179,6 @@ def mirror_libraries(src_url: str, dst_url: str) -> None:
     total = 0
     for site in sites:
         slug = site["slug"]
-        # Replay versions oldest -> newest so version numbers & timestamps match identically!
         versions = sorted(site.get("versions", []), key=lambda v: int(v["version"]))
         for v in versions:
             vn = int(v["version"])
@@ -159,14 +211,18 @@ def main() -> None:
     ap.add_argument("--server", help="Library base URL (auto-detects library.bry-guy.net -> tailnet -> localhost)")
     ap.add_argument("--slug", help="URL slug (defaults to filename stem)")
     ap.add_argument("--title", help="Display title (defaults to HTML <title>)")
-    ap.add_argument("--category", default=None, help="Category (home, software, finance, general)")
+    ap.add_argument("--category", default=None, help="Category (home-research, software, finance, general)")
     ap.add_argument("--summary", default=None, help="Short 1-line summary for index card")
     ap.add_argument("--tags", default=None, help="Comma-separated tags")
     ap.add_argument("--note", default="", help="Change note for this version")
-    ap.add_argument("--source-repo", default=None, help="Source repository label")
-    ap.add_argument("--source-path", default=None, help="Source path label")
+    ap.add_argument("--source-repo", default=None, help="Source repository label (auto-inferred from git)")
+    ap.add_argument("--source-path", default=None, help="Source path label (auto-inferred from git)")
     ap.add_argument("--created-at", default=None, help="Override ISO-8601 UTC timestamp")
     ap.add_argument("--force", action="store_true", help="Create new version even if HTML bytes are unchanged")
+    ap.add_argument("--resolve", default="", help="Comma-separated Library comment IDs to resolve against this revision")
+    ap.add_argument("--resolve-note", default="", help="Resolution summary recorded on --resolve comments (defaults to --note)")
+    ap.add_argument("--resolve-ref", default="", help="Optional commit SHA or URL linked on --resolve comments")
+    ap.add_argument("--resolved-by", default="agent", help="Author label when resolving comments (default: agent)")
     ap.add_argument("--list", action="store_true", help="List indexed sites")
     ap.add_argument("--mirror-from", help="Mirror all sites & versions from source Library URL")
     ap.add_argument("--to", help="Destination Library URL for --mirror-from")
@@ -190,7 +246,9 @@ def main() -> None:
         with urllib.request.urlopen(server + "/api/sites", timeout=15) as resp:
             sites = json.loads(resp.read().decode("utf-8"))["sites"]
         for s in sites:
-            print(f"{s['slug']:34s} v{s['latest_version']:<3d} [{s['category']:8s}] {s['title']}")
+            oc = int(s.get("open_comment_count") or 0)
+            cmt_s = f" ({oc} open)" if oc > 0 else ""
+            print(f"{s['slug']:34s} v{s['latest_version']:<3d} [{s['category']:13s}] {s['title']}{cmt_s}")
         return
 
     if not args.file:
@@ -214,7 +272,25 @@ def main() -> None:
         force=args.force,
     )
     tag = "unchanged (deduped)" if res.get("deduped") else f"published v{res['version']}"
-    print(f"{tag}: {server}/s/{res['slug']}/  ({res['size_bytes']//1024} KB, {res['slide_count']} slides)")
+    slides_part = f", {res['slide_count']} slides" if res.get("slide_count") else ""
+    print(f"{tag}: {server}/s/{res['slug']}/  ({res['size_bytes']//1024} KB{slides_part})")
+
+    if args.resolve.strip():
+        cids = [int(tok.strip().lstrip("#")) for tok in args.resolve.split(",") if tok.strip()]
+        rnote = args.resolve_note.strip() or args.note.strip()
+        for cid in cids:
+            try:
+                resolved = resolve_comment_id(
+                    server,
+                    cid,
+                    resolved_version=int(res["version"]),
+                    resolution_note=rnote,
+                    resolved_ref=args.resolve_ref.strip(),
+                    resolved_by=args.resolved_by,
+                )
+                print(f"  resolved #{resolved['id']} -> {server}{resolved['resolved_url']}")
+            except Exception as exc:
+                print(f"  WARNING: failed to resolve #{cid}: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":
