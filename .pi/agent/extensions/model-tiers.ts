@@ -55,7 +55,7 @@ const LIMITED = /429|rate.?limit|quota|usage limit|insufficient|billing|exhauste
 const ALLOWANCE = /allowance|quota|usage limit|limit reached|insufficient|billing|credits|exhausted|out of (tokens|credits)|monthly|weekly|daily limit/i;
 // A login that expired or was revoked. It covers the whole provider. Google's errors arrive as JSON with a "code" field,
 // and it answers a bad key with a 400.
-const LOGGED_OUT = /^\s*40[13]\b|"code":\s*40[13]\b|api key (not valid|expired)|authentication|unauthori[sz]ed|oauth|invalid.?(api.?key|grant)|not configured|no api key/i;
+const LOGGED_OUT = /^\s*40[13]\b|"code":\s*40[13]\b|api.?key.?(not valid|invalid|expired)|authentication|unauthori[sz]ed|oauth|invalid.?(api.?key|grant)|not configured|no api key/i;
 // A model that was retired or renamed.
 const GONE = /^\s*404\b|"code":\s*404\b|unknown model|model\b.{0,80}(not found|not supported|not available|no longer|deprecated|retired)/i;
 // The antigravity bridge failed before the model produced anything.
