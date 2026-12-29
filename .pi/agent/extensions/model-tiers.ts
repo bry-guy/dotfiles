@@ -4,12 +4,14 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 
 type Level = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 const TIERS: Record<string, [string, Level][]> = {
-  // Provider priority: google-ai-ultra -> antigravity -> anthropic -> openai-codex.
+  // Provider priority: google-ai-ultra -> antigravity -> anthropic -> openai-codex. The exception is notary: its many
+  // small background calls go to a cheap metered model and stay off Antigravity, where each one adds thousands of tokens.
   // The default for new sessions: first in enabledModels in settings.json##default.
   main: [
     ["google-ai-ultra/gemini-4-neon", "medium"],
@@ -29,13 +31,15 @@ const TIERS: Record<string, [string, Level][]> = {
     ["openai-codex/gpt-6-luna", "high"],
   ],
   notary: [
-    ["google-ai-ultra/gemini-helium", "off"],
-    ["antigravity/gemini-helium", "off"],
-    ["antigravity/gemini-4-hydrogen", "off"],
+    ["openrouter/deepseek/deepseek-v4.1-flash-1214", "off"],
     ["anthropic/claude-haiku-5-5", "off"],
     ["openai-codex/gpt-6-luna", "off"],
   ],
 };
+
+// OpenRouter models sent to the cheapest host first (it still falls back to others). By default OpenRouter also weighs
+// speed and reliability, and the hosts' prices for one model differ many times over.
+const CHEAPEST_HOST = new Set(["deepseek/deepseek-v4.1-flash-1214"]);
 
 // Tiers whose thinking level can be changed in the session; the others always use the level listed above.
 const ADJUSTABLE: Record<string, Level[]> = { main: ["off", "low", "medium", "high", "xhigh"] };
@@ -313,6 +317,20 @@ export default function (pi: ExtensionAPI) {
     },
     reportSuccess: (provider: string, model: string) => recordSuccess(`${provider}/${model}`),
     isCooling: (provider: string, model: string) => coolingUntil(read(), `${provider}/${model}`) > Date.now(),
+  });
+
+  // Set here rather than in models.json, which is machine-local. Routing set there wins.
+  const completions = openAICompletionsApi();
+  pi.registerProvider("openrouter", {
+    api: "openai-completions",
+    streamSimple: (model: any, context, options) =>
+      completions.streamSimple(
+        CHEAPEST_HOST.has(model.id)
+          ? { ...model, compat: { ...model.compat, openRouterRouting: { sort: "price", ...model.compat?.openRouterRouting } } }
+          : model,
+        context,
+        options,
+      ),
   });
 
   for (const [id, order] of Object.entries(TIERS)) {
