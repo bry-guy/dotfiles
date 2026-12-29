@@ -1,7 +1,7 @@
 ---
 name: advisor
 description: Independent review of a plan, decision, or failure from a curated brief, by a stronger model. Use at the moments the advisor-discipline skill names. The brief must follow that skill's template.
-tools: read, bash, grep, find, ls, mem_brief, mem_search, mem_show
+tools: read, bash, grep, find, ls, codemode, mem_brief, mem_search, mem_show
 model: tier/advisor
 max_turns: 20
 prompt_mode: replace
