@@ -1,6 +1,7 @@
 # Environment Variables
 export LANG="en_US.UTF-8"
 export KEYTIMEOUT=1
+export PI_LENS_LSP_IDLE_EVICT_MS=300000 # stop idle language servers after 5 minutes, not 20
 export CSCOPE_EDITOR=/usr/bin/nvim
 export EDITOR=nvim
 export VISUAL=nvim

@@ -1,0 +1,18 @@
+{
+  "widget": { "visible": false },
+  "ui": {
+    "hideLspStatus": true
+  },
+  "lsp": {
+    "disabledServers": ["opengrep", "ast-grep", "typos"],
+    "serverOverrides": {
+      "typescript": {
+        "initializationOptions": {
+          "disableAutomaticTypingAcquisition": true,
+          "maxTsServerMemory": 1024,
+          "tsserver": { "useSyntaxServer": "never" }
+        }
+      }
+    }
+  }
+}
