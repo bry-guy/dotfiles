@@ -31,8 +31,8 @@ const TIERS: Record<string, [string, Level][]> = {
     ["openai-codex/gpt-6-luna", "high"],
   ],
   notary: [
-    ["openrouter/deepseek/deepseek-v4.1-flash-1214", "off"],
     ["google/gemini-3.5-flash-lite", "minimal"], // The lowest level it has. Paid through GEMINI_API_KEY, not the Ultra quota.
+    ["openrouter/deepseek/deepseek-v4.1-flash-1214", "off"],
     ["anthropic/claude-haiku-5-5", "off"],
     ["openai-codex/gpt-6-luna", "off"],
   ],
