@@ -1,13 +1,16 @@
 // Run: node --test ~/.pi/agent/tests/model-tiers.test.ts   (Node 22.18 or later; nothing leaves the machine)
 // It uses a temporary home, a stand-in for pi and a stand-in `agy`. It lives outside extensions/, where pi would load it.
 import assert from "node:assert/strict";
+import { fork } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
 
-const HOME = mkdtempSync(join(tmpdir(), "model-tiers-"));
+// The multi-process test starts this file again as an open pi session that shares the home.
+const child = process.argv[2] === "session";
+const HOME = child ? process.env.HOME! : mkdtempSync(join(tmpdir(), "model-tiers-"));
 process.env.HOME = HOME;
 process.env.GEMINI_API_KEY = "test-key";
 const DIR = join(HOME, ".pi/agent");
@@ -47,7 +50,7 @@ const usage = ({ week = 1, weekReset = 7 * DAY, five = 1, claude = 1 } = {}, now
 /** Loads the extension as pi would. `absent` lists providers that aren't signed in. */
 function load(absent = ["google-ai-ultra"]) {
   const tiers: Record<string, any> = {}, on: Record<string, any> = {}, commands: Record<string, any> = {};
-  const entries: any[] = [];
+  const entries: any[] = [], notices: string[] = [];
   extension({
     registerProvider() {}, registerEntryRenderer() {},
     registerVirtualModel: (v: any) => { tiers[v.id] = v; },
@@ -57,13 +60,19 @@ function load(absent = ["google-ai-ultra"]) {
   } as any);
   const modelRegistry = { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (m: any) => !absent.includes(m.provider) };
   const model = (key: string) => ({ provider: key.split("/")[0], id: key.slice(key.indexOf("/") + 1) });
+  const screen = { hasUI: true, modelRegistry, ui: { notify: (text: string, type: string) => notices.push(`${type}: ${text}`) } };
   return {
-    /** One session on a tier; it carries router state as pi does. */
+    notices,
+    /** Opens this session's screen, which starts watching for tiers that change. */
+    open: () => on.session_start({ reason: "startup" }, screen),
+    close: () => on.session_shutdown({}, screen),
+    /** One conversation on a tier; it carries router state and the last answer as pi does. */
     session(tier: string) {
       let state: any, previous: any;
       return {
-        ask(reason = "user", extra = {}) {
-          const r = tiers[tier].route({ reason, thinkingLevel: "high", state: reason === "direct" ? undefined : state, previous, ...extra }, { modelRegistry });
+        ask(reason = "user") {
+          const messages = [{ role: "user" }, { role: "assistant" }, { role: reason === "continuation" ? "toolResult" : "user" }];
+          const r = tiers[tier].route({ reason, thinkingLevel: "high", state: reason === "direct" ? undefined : state, previous, messages }, { modelRegistry });
           if (r.state && reason !== "direct") state = r.state;
           previous = { model: r.model };
           return `${r.model.provider}/${r.model.id} ${r.thinkingLevel}`;
@@ -73,13 +82,13 @@ function load(absent = ["google-ai-ultra"]) {
           const { provider, id } = model(key);
           return on.message_end(
             { message: { role: "assistant", provider, model: id, content, stopReason: errorMessage ? "error" : "stop", errorMessage, usage: { input: 10, output: 5, cacheRead: 0, cost: { total: cost } } } },
-            { modelRegistry, model: { provider: "tier", id: tier } },
+            { ...screen, model: { provider: "tier", id: tier } },
           )?.message;
         },
         end(key: string, errorMessage?: string, cost = 0) { return this.finish(key, errorMessage, cost)?.errorMessage; },
       };
     },
-    async tiers(args = "") {
+    async tiers(args = "show") {
       await commands.tiers.handler(args, { modelRegistry, ui: { notify() {} } });
       return entries.at(-1).lines.map((l: any[]) => l.map(([, t]) => t).join("")).join("\n") as string;
     },
@@ -98,6 +107,14 @@ const until = async (done: () => boolean) => {
   for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(done(), "timed out");
 };
+
+if (child) {
+  const pi = load();
+  pi.open();
+  process.on("message", () => process.send!(pi.notices));
+  process.send!("open");
+  await new Promise(() => {}); // The parent ends it.
+}
 
 beforeEach(() => {
   rmSync(DIR, { recursive: true, force: true });
@@ -162,36 +179,54 @@ test("workers: Opus 5.5 to its end, then Helium on pace, then DeepSeek over pace
   const w = pi.session("worker");
   assert.equal(w.ask(), `${OPUS} medium`);
   assert.match(w.end(OPUS, OPUS_OUT)!, /trying antigravity\/gemini-helium/);
-  assert.equal(w.ask("retry", { failed: undefined }), `${HELIUM} xhigh`);
+  assert.equal(w.ask("retry"), `${HELIUM} xhigh`);
   setReading({ week: 0.5 });
   assert.equal(pi.session("worker").ask(), `${DEEPSEEK} max`);
 });
 
-test("a worker keeps its model when the pace changes, and moves only when that model fails", () => {
+test("running agents move with the pace, both ways, by their next request", () => {
   setReading({ week: 0.5 });
   const pi = load();
   pi.session("worker").end(OPUS, OPUS_OUT);
-  const slow = pi.session("worker");
-  assert.equal(slow.ask(), `${DEEPSEEK} max`);
+  const w = pi.session("worker");
+  assert.equal(w.ask(), `${DEEPSEEK} max`);
   setReading({ week: 0.95 });
-  const fast = pi.session("worker");
-  assert.equal(fast.ask(), `${HELIUM} xhigh`);
-  assert.equal(slow.ask(), `${DEEPSEEK} max`);
+  assert.equal(w.ask("continuation"), `${HELIUM} xhigh`);
+  // Antigravity is waiting for the tool results of its own turn, so that turn ends on Helium.
   setReading({ week: 0.5 });
-  assert.equal(fast.ask("continuation"), `${HELIUM} xhigh`);
-  assert.equal(fast.ask(), `${HELIUM} xhigh`);
-  assert.equal(fast.ask("direct"), `${HELIUM} xhigh`);
-  fast.end(HELIUM, GEMINI_OUT);
-  assert.equal(fast.ask("retry"), `${DEEPSEEK} max`);
-  assert.deepEqual(events().filter((e) => e.event === "start").map((e) => [e.from, e.model]), [[undefined, DEEPSEEK], [undefined, HELIUM], [HELIUM, DEEPSEEK]]);
+  assert.equal(w.ask("continuation"), `${HELIUM} xhigh`);
+  assert.equal(w.ask(), `${DEEPSEEK} max`);
+  assert.deepEqual(events().map((e) => [e.event, e.from, e.model]), [["start", undefined, DEEPSEEK], ["switch", DEEPSEEK, HELIUM], ["switch", HELIUM, DEEPSEEK]]);
+  assert.match(events().at(-1).reason, /50 points over pace/);
 });
 
-test("no recent reading: new workers use DeepSeek, or Helium when DeepSeek is out too", () => {
+test("an Antigravity model that fails inside its turn is replaced at once", () => {
+  setReading({ week: 0.95 });
+  const w = load().session("subagent");
+  w.ask();
+  assert.equal(w.ask("continuation"), `${HELIUM} medium`);
+  w.end(HELIUM, GEMINI_OUT);
+  assert.equal(w.ask("retry"), `${DEEPSEEK} low`);
+});
+
+test("main stays on its model within a turn and returns to Neon on the next message", () => {
+  const pi = load();
+  const main = pi.session("main");
+  main.end(NEON, GEMINI_OUT);
+  assert.equal(main.ask("retry"), `${OPUS} high`);
+  main.end(NEON); // Another session finds Neon working again.
+  assert.equal(main.ask("continuation"), `${OPUS} high`);
+  assert.equal(main.ask(), `${NEON} high`);
+});
+
+test("failing checks move workers to DeepSeek, or Helium when that is out too; an idle machine doesn't", () => {
   const pi = load();
   pi.session("worker").end(OPUS, OPUS_OUT);
-  assert.equal(pi.session("worker").ask(), `${DEEPSEEK} max`);
+  assert.equal(pi.session("worker").ask(), `${HELIUM} xhigh`); // Nothing read yet.
   setReading({ week: 0.95 });
   setQuota({ ...readJson(quotaFile), readAt: Date.now() - HOUR });
+  assert.equal(pi.session("worker").ask(), `${HELIUM} xhigh`);
+  setQuota({ ...readJson(quotaFile), error: "no answer" });
   assert.equal(pi.session("worker").ask(), `${DEEPSEEK} max`);
   assert.equal(load(["google-ai-ultra", "openrouter"]).session("worker").ask(), `${HELIUM} xhigh`);
 });
@@ -253,6 +288,46 @@ test("main with nothing left stops and says when each model is back", () => {
   assert.doesNotMatch(message, /rate.?limit|unavailable|timeout|exhausted/i); // Words that make pi retry.
 });
 
+test("every open session warns once per fallback, whichever process hit it, and notes the return", async () => {
+  setReading({ week: 0.95 });
+  const sessions = Array.from({ length: 4 }, () => fork(import.meta.filename, ["session"], { env: process.env, silent: true }));
+  const hear = (p: any) => new Promise<any>((r) => p.once("message", r));
+  const ask = () => Promise.all(sessions.map((p) => { const heard = hear(p); p.send("notices"); return heard as Promise<string[]>; }));
+  const all = async (n: number) => {
+    let heard = await ask();
+    for (let i = 0; i < 40 && heard.some((h) => h.length < n); i++) { await new Promise((r) => setTimeout(r, 250)); heard = await ask(); }
+    return heard;
+  };
+  try {
+    await Promise.all(sessions.map(hear));
+    // A subagent has no screen, and this process has none open.
+    load().session("worker").end(OPUS, OPUS_OUT);
+    for (const h of await all(1)) assert.match(h[0], /^warning: tier\/worker moved from Opus 5\.5 to Helium: quota used up, back .+ \(in 3h/);
+    setReading({ week: 0.5 });
+    for (const h of await all(2)) {
+      assert.match(h[1], /^warning: tier\/worker moved from Helium to DeepSeek: 50 points over pace, back .+ at the earliest\.\ntier\/subagent moved from/);
+      assert.doesNotMatch(h[1], /tier\/(main|advisor)/);
+    }
+    setReading({ week: 0.96 });
+    for (const h of await all(3)) assert.equal(h[2], "info: tier/worker is back on Helium.\ntier/subagent is back on Helium.");
+    await new Promise((r) => setTimeout(r, 7_000)); // Two more looks: nothing is repeated.
+    assert.deepEqual((await ask()).map((h) => h.length), [3, 3, 3, 3]);
+  } finally { for (const p of sessions) p.kill(); }
+});
+
+test("the session that hits the limit warns at once, and once when nothing is left", () => {
+  const pi = load();
+  pi.open();
+  const main = pi.session("main");
+  main.end(NEON, GEMINI_OUT);
+  assert.match(pi.notices[0], /^warning: tier\/main moved from Neon to Opus 5\.5: quota used up, back/);
+  main.end(OPUS, OPUS_OUT);
+  main.end(OPUS, OPUS_OUT);
+  assert.equal(pi.notices.length, 2);
+  assert.match(pi.notices[1], /^warning: tier\/main has no model left\. Neon: .+; Opus 5\.5: .+/);
+  pi.close();
+});
+
 test("reads agy once for many requests, without the Gemini key, and logs the change of pace", async () => {
   writeFileSync(join(HOME, "usage.json"), usage({ week: 0.5 }));
   setAgy(`[ -z "$GEMINI_API_KEY" ] || exit 2\n[ "$1 $2" = "usage --json" ] || exit 3\ncat "${HOME}/usage.json"`);
@@ -261,7 +336,7 @@ test("reads agy once for many requests, without the Gemini key, and logs the cha
   await until(() => !!readJson(quotaFile).readAt);
   assert.equal(calls(), 1);
   assert.equal(readJson(quotaFile).saving, true);
-  assert.match(events().find((e) => e.event === "pace").why, /50 points over pace, back at 5 under/);
+  assert.match(events().find((e) => e.event === "pace").why, /50 points over pace/);
   for (let i = 0; i < 20; i++) pi.session("main").ask();
   assert.equal(calls(), 1);
 });
@@ -282,14 +357,48 @@ test("work machines never start agy and see no quota lines", async () => {
   assert.equal(existsSync(quotaFile), false);
 });
 
-test("/tiers shows the pace, the reason, and what DeepSeek cost per tier", async () => {
+test("/tiers show lists every model, with what DeepSeek cost per tier", async () => {
   setReading({ week: 0.5 });
   const pi = load();
   pi.session("worker").end(DEEPSEEK, undefined, 1.25);
   pi.session("subagent").end(DEEPSEEK, undefined, 0.5);
   const text = await pi.tiers();
-  assert.match(text, /gemini-helium .*held back: 50 points over pace, back at 5 under/);
-  assert.match(text, /Gemini +week 50% left/);
-  assert.match(text, /50 points over pace, back at 5 under; new workers and subagents leave Gemini alone/);
-  assert.match(text, /DeepSeek this month, this machine: worker \$1\.25, subagent \$0\.50/);
+  assert.match(text, /gemini-helium .*held back: 50 points over pace, back .+ at the earliest/);
+  assert.match(text, /DeepSeek +worker \$1\.25, subagent \$0\.50 this month, this machine/);
+});
+
+test("/tiers is short: the quota, its thresholds, each tier's model, and the last switch", async () => {
+  const pi = load();
+  // 4 days in: 48.6% is on pace.
+  setReading({ week: 0.44, weekReset: 3 * DAY, five: 0.71, claude: 0.4 });
+  pi.session("subagent").ask();
+  assert.equal(await pi.tiers(""), `
+Gemini week  56% used, 49% is on pace
+             7 over: DeepSeek at 10 over, back to Helium at 5 under
+5-hour       71% left, DeepSeek under 20%
+Opus 5.5     40% left this week
+
+main         Neon high
+advisor      Opus 5.6 xhigh
+worker       Opus 5.5 medium, next Helium
+subagent     Helium medium, next DeepSeek
+
+/tiers show: every model, and what DeepSeek cost`.trim());
+
+  setReading({ week: 0.4, weekReset: 3 * DAY, five: 0.1, claude: 0 });
+  pi.session("worker").end(OPUS, OPUS_OUT);
+  pi.session("subagent").ask();
+  const text = await pi.tiers("");
+  assert.match(text, /11 over: DeepSeek until 5 under, then Helium\n5-hour +10% left, DeepSeek until it resets in 2h\n/);
+  assert.match(text, /\nworker +DeepSeek max; Opus 5\.5 back in 3h\n/);
+  assert.match(text, /\nLast switch  .+, subagent\n +Helium to DeepSeek, 5-hour limit was under 20%\n/);
+});
+
+test("/tiers says when the reading is missing or old", async () => {
+  const pi = load();
+  setQuota({});
+  assert.match(await pi.tiers(""), /^Quota +no reading yet/);
+  setReading({ week: 0.9 });
+  setQuota({ ...readJson(quotaFile), readAt: Date.now() - 45 * 60_000, error: "no answer in 30 seconds" });
+  assert.match(await pi.tiers(""), /^Quota check  failed: no answer in 30 seconds\n[^]+\nRead +45 min ago, so DeepSeek for now\n/);
 });

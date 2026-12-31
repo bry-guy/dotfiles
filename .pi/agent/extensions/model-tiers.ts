@@ -1,8 +1,8 @@
 // Virtual models tier/main, tier/advisor, tier/worker, tier/subagent and tier/notary: each tries its models in order and
 // skips a model (or every model that shares its quota) for a while after it hits a limit, loses its login, or is retired.
 // The message that hit the error is sent again to the next model.
-// tier/worker and tier/subagent also pace themselves: new agents leave Antigravity's Gemini quota to tier/main while it's
-// being used up too fast.
+// tier/worker and tier/subagent also pace themselves: they leave Antigravity's Gemini quota to tier/main while it's being
+// used up too fast. Every open session shows a warning when a tier falls back, and a note when it returns.
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -58,17 +58,19 @@ const CHEAPEST_HOST = new Set(["deepseek/deepseek-v4.1-flash-1214"]);
 // Tiers whose thinking level can be changed in the session; the others always use the level listed above.
 const ADJUSTABLE: Record<string, Level[]> = { main: ["off", "low", "medium", "high", "xhigh"] };
 
-// Tiers held to the pace below. An agent in one keeps the model it started with until that model fails.
+// Tiers held to the pace below.
 const PACED = new Set(["worker", "subagent"]);
 // Starting guesses; tune them against the log (model-tiers-log-<month>.jsonl). Points are percent of the week's quota.
 const PACE = {
   weeklyTarget: 85, // Use this much of the week's Gemini quota by the time it resets.
-  stopOver: 10, // New agents leave it once use is this far ahead of an even pace to the target...
-  resumeUnder: 5, // ...and come back once it's this far behind. The gap keeps them from flipping back and forth.
-  minFiveHourLeft: 20, // Below this much of the 5-hour limit, new agents leave it until that limit resets.
+  stopOver: 10, // Leave it once use is this far ahead of an even pace to the target...
+  resumeUnder: 5, // ...and return once it's this far behind. The gap keeps agents from flipping back and forth.
+  minFiveHourLeft: 20, // Below this much of the 5-hour limit, leave it until that limit resets.
   readEveryMs: 5 * 60_000, // One reading per machine. Each agy start is heavy, so not more often.
-  staleAfterMs: 30 * 60_000, // Without a reading this recent, new agents leave it.
+  staleAfterMs: 30 * 60_000, // Leave it when readings fail and the last good one is older than this.
 };
+// How often an open session looks for a tier that changed models, whichever process caused it.
+const WATCH_MS = 3_000;
 
 // Shared by every pi process and subagent on this machine, so one failure moves all of them along.
 // Keys are "provider/model" for one model, poolKey() for the models that share a used-up quota, and "provider/*" for a
@@ -155,12 +157,6 @@ const providerKey = (key: string) => `${key.split("/")[0]}/*`;
 const poolKey = (key: string) =>
   key.startsWith("antigravity/") ? `antigravity/${key.startsWith("antigravity/gemini") ? "gemini" : "claude"}-*` : providerKey(key);
 const lockKeys = (key: string) => [...new Set([key, poolKey(key), providerKey(key)])];
-const isShared = (key: string) => key.endsWith("*");
-const labelOf = (key: string) =>
-  key === "antigravity/gemini-*" ? "antigravity (Gemini models)"
-  : key === "antigravity/claude-*" ? "antigravity (Claude models)"
-  : key.endsWith("/*") ? `${key.slice(0, -2)} (all models)`
-  : key;
 /** The longest lockout that covers a model, if any. */
 const lockOn = (all: Record<string, Cooldown>, key: string): Cooldown | undefined =>
   lockKeys(key).map((k) => all[k]).filter(Boolean).sort((a, b) => b.until - a.until)[0];
@@ -199,6 +195,21 @@ function recordSuccess(key: string) {
 }
 
 const keyOf = (m: { provider: string; id: string }) => `${m.provider}/${m.id}`;
+/** "Neon", "Opus 5.5" or "DeepSeek" for a key, worked out from the ID so new models need no entry here. */
+export function nameOf(key: string): string {
+  const id = key.split("/").pop()!;
+  const title = (t: string) => t.split("-").map((w) => w[0].toUpperCase() + w.slice(1)).join("-");
+  const claude = id.match(/^claude-([a-z]+)-(\d+)-(\d+)$/);
+  if (claude) return `${title(claude[1])} ${claude[2]}.${claude[3]}`;
+  const gemini = id.match(/^gemini-(?:[\d.]+-)?([a-z-]+)$/);
+  return gemini ? title(gemini[1]) : /^deepseek/.test(id) ? "DeepSeek" : id;
+}
+/** Names two models, with their providers when it's one model by two routes. */
+const namePair = (a: string, b: string) =>
+  nameOf(a) === nameOf(b) ? [a, b].map((k) => `${nameOf(k)} on ${k.split("/")[0]}`) : [nameOf(a), nameOf(b)];
+/** Whether the last response called tools and is waiting for this request to bring the results. */
+const inToolLoop = (messages: any[] = []) =>
+  messages.slice(messages.findLastIndex((m) => m.role === "assistant") + 1).some((m) => m.role === "toolResult");
 const isTierModel = (key: string) => Object.values(TIERS).some((t) => t.some(([k]) => k === key));
 const when = (at: number) => new Date(at).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 /** "in 3d 4h", "in 2h 5m", "in 12m". */
@@ -210,6 +221,8 @@ function fromNow(at: number, now = Date.now()) {
   m -= h * 60;
   return `in ${[d && `${d}d`, h && `${h}h`, !d && m && `${m}m`].filter(Boolean).join(" ")}`;
 }
+
+const backAt = (at: number, now = Date.now()) => `back ${when(at)} (${fromNow(at, now)})`;
 
 /** Turns a provider error into a short phrase for display. */
 export function why(reason = ""): string {
@@ -235,7 +248,7 @@ type Quota = {
   error?: string;
   gemini?: Pool;
   claude?: Pool;
-  /** New agents in paced tiers are leaving the Gemini quota alone: over pace, and not back under it yet. */
+  /** Paced tiers are leaving the Gemini quota alone: over pace, and not back under it yet. */
   saving?: boolean;
   /** Same, until the 5-hour limit resets. */
   holdUntil?: number;
@@ -287,20 +300,23 @@ export function nextQuota(prev: Quota | undefined, reading: ReturnType<typeof pa
 }
 
 const points = (n: number) => `${Math.abs(Math.round(n))} point${Math.abs(Math.round(n)) === 1 ? "" : "s"}`;
-/** Whether new agents in paced tiers may use Antigravity's Gemini quota now, and why. */
-export function paceOf(q: Quota | undefined, now = Date.now()): { hold: boolean; note: string } {
+type Pace = { hold: boolean; note: string; back?: string };
+/** Whether paced tiers may use Antigravity's Gemini quota now, why, and when they get it back. */
+export function paceOf(q: Quota | undefined, now = Date.now()): Pace {
+  // An old reading is still good if the machine was just idle: a new one is on its way with the first request.
+  if (q?.error && now - (q.readAt ?? 0) > PACE.staleAfterMs) return { hold: true, note: `quota check failed: ${q.error}`, back: "back when the check works again" };
   const week = q?.gemini?.week;
-  if (!q?.readAt || !week || now - q.readAt > PACE.staleAfterMs) {
-    return { hold: true, note: q?.error ? `quota check failed: ${q.error}` : q?.readAt ? "no recent quota reading" : "quota not read yet" };
-  }
-  if (q.holdUntil && q.holdUntil > now) return { hold: true, note: `5-hour limit was under ${PACE.minFiveHourLeft}%, resets ${fromNow(q.holdUntil, now)}` };
+  if (!q || !week) return { hold: false, note: "quota not read yet" };
+  if (q.holdUntil && q.holdUntil > now) return { hold: true, note: `5-hour limit was under ${PACE.minFiveHourLeft}%`, back: backAt(q.holdUntil, now) };
   if (week.resetAt !== undefined && week.resetAt <= now) return { hold: false, note: "the week just reset" };
   const over = overPace(week, now);
-  const pace = Math.round(over) === 0 ? "on pace" : `${points(over)} ${over > 0 ? "over" : "under"} pace`;
-  return q.saving ? { hold: true, note: `${pace}, back at ${PACE.resumeUnder} under` } : { hold: false, note: pace };
+  const note = Math.round(over) === 0 ? "on pace" : `${points(over)} ${over > 0 ? "over" : "under"} pace`;
+  if (!q.saving) return { hold: false, note };
+  const earliest = now + ((over + PACE.resumeUnder) / PACE.weeklyTarget) * WEEK_MS;
+  return { hold: true, note, back: `${backAt(Math.min(earliest, week.resetAt ?? Infinity), now)} at the earliest` };
 }
 
-/** Appends to this month's log: pace changes, each paced agent's model, and what OpenRouter charged. */
+/** Appends to this month's log: pace changes, which model each agent starts on, every switch, and what OpenRouter charged. */
 const logFile = (at: Date) => join(AGENT_DIR, `model-tiers-log-${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}.jsonl`);
 function log(event: string, data: Record<string, unknown>) {
   const at = new Date();
@@ -373,10 +389,12 @@ type Status = {
   key: string;
   level: Level;
   model?: any;
-  /** held: works, but new agents leave it alone to save quota. */
+  /** held: works, but is left alone to save quota. */
   state: "ready" | "held" | "cooling" | "unavailable";
   until?: number;
   note?: string;
+  /** "back Sat, Jan 2, 3:40 PM (in 2d 4h)" */
+  back?: string;
 };
 
 /** Where each model of a tier stands right now, in its fallback order. */
@@ -388,8 +406,8 @@ function statusOf(id: string, registry: any, cooldowns = read(), now = Date.now(
     if (!model) return { key, level, state: "unavailable", note: "not in the model list" };
     if (registry.hasConfiguredAuth?.(model) === false) return { key, level, model, state: "unavailable", note: "not logged in" };
     const lock = lockOn(cooldowns, key);
-    if (lock && lock.until > now) return { key, level, model, state: "cooling", until: lock.until, note: why(lock.reason) };
-    if (pace?.hold && poolKey(key) === "antigravity/gemini-*") return { key, level, model, state: "held", note: pace.note };
+    if (lock && lock.until > now) return { key, level, model, state: "cooling", until: lock.until, note: why(lock.reason), back: backAt(lock.until, now) };
+    if (pace?.hold && poolKey(key) === "antigravity/gemini-*") return { key, level, model, state: "held", note: pace.note, back: pace.back };
     return { key, level, model, state: "ready" };
   });
 }
@@ -399,6 +417,38 @@ const pick = (statuses: Status[]) =>
   statuses.find((s) => s.state === "ready")
   ?? statuses.find((s) => s.state === "held")
   ?? statuses.filter((s) => s.state === "cooling").sort((a, b) => a.until! - b.until!)[0];
+
+/** What each tier uses now, to notice when that changes. Leaves out notary, whose calls nobody waits for. */
+type InEffect = Record<string, { index: number; key: string; out: boolean; statuses: Status[] }>;
+function inEffect(registry: any): InEffect {
+  const now: InEffect = {};
+  for (const id of Object.keys(TIERS)) {
+    const statuses = id === "notary" ? [] : statusOf(id, registry);
+    const chosen = pick(statuses);
+    if (chosen) now[id] = { index: statuses.indexOf(chosen), key: chosen.key, out: chosen.state === "cooling", statuses };
+  }
+  return now;
+}
+
+/** The warning for tiers that fell back and the note for those that returned since `before`. */
+function changes(before: InEffect, now: InEffect): { warning?: string; info?: string } {
+  const fell: string[] = [], returned: string[] = [];
+  for (const [id, to] of Object.entries(now)) {
+    const from = before[id];
+    if (!from || (from.key === to.key && from.out === to.out)) continue;
+    const old = to.statuses[from.index];
+    const reason = [old?.note, old?.back].filter(Boolean).join(", ");
+    if (to.out) {
+      // Which one frees up first can change while there's nothing to use; that isn't news.
+      if (!from.out) fell.push(`tier/${id} has no model left. ${to.statuses.filter((s) => s.state === "cooling").map((s) => `${nameOf(s.key)}: ${s.note}, ${s.back}`).join("; ")}.`);
+    } else if (from.out || to.index < from.index) returned.push(`tier/${id} is back on ${nameOf(to.key)}.`);
+    else {
+      const [was, is] = namePair(from.key, to.key);
+      fell.push(`tier/${id} moved from ${was} to ${is}${reason ? `: ${reason}` : ""}.`);
+    }
+  }
+  return { ...(fell.length && { warning: fell.join("\n") }), ...(returned.length && { info: returned.join("\n") }) };
+}
 
 /** Names of agents and settings that route through each tier, e.g. { subagent: ["Explore", "general-purpose"] }. */
 function tierUsers(): Record<string, string[]> {
@@ -435,31 +485,75 @@ const ENTRY = "model-tiers-report";
 const MARK: Record<Status["state"], Segment> = { ready: ["success", "✓"], held: ["warning", "◇"], cooling: ["warning", "⏸"], unavailable: ["error", "✗"] };
 const pad = (s: string, n: number) => s.padEnd(n);
 
-/** Antigravity's quota, the pace, and what the tiers spent on OpenRouter. */
+const row = (label: string, ...rest: Segment[]): Segment[] => [["text", pad(label, 13)], ...rest];
+const percent = (n: number) => `${Math.round(n)}%`;
+
+/** Where the quota stands and what crosses each threshold. */
 function quotaLines(now: number): Segment[][] {
   const q = readQuota();
   const pace = paceOf(q, now);
-  const lines: Segment[][] = [[["accent", "Antigravity quota"], ["dim", q?.readAt ? `  read ${Math.round((now - q.readAt) / 60_000)}m ago` : "  not read yet"]]];
-  for (const [name, pool] of [["Gemini", q?.gemini], ["Claude", q?.claude]] as const) {
-    if (!pool) continue;
-    const show = (label: string, w?: Window) => w && `${label} ${Math.round(w.left * 100)}% left${w.resetAt && w.resetAt > now ? ` (resets ${fromNow(w.resetAt, now)})` : ""}`;
-    lines.push([["text", `  ${pad(name, 8)}`], ["dim", [show("week", pool.week), show("5-hour", pool.fiveHour)].filter(Boolean).join(", ")]]);
-  }
-  lines.push([["text", "  Pace    "], pace.hold ? ["warning", `${pace.note}; new workers and subagents leave Gemini alone`] : ["success", `${pace.note}; workers and subagents can use Gemini`]]);
-  const month = new Date(now);
-  for (const [label, at] of [["this month", month], ["last month", new Date(month.getFullYear(), month.getMonth() - 1, 1)]] as const) {
-    const byTier: Record<string, number> = {};
-    try {
-      for (const line of readFileSync(logFile(at), "utf8").split("\n")) {
-        if (!line.includes('"spend"')) continue;
-        const e = JSON.parse(line);
-        byTier[e.tier] = (byTier[e.tier] ?? 0) + e.usd;
-      }
-    } catch {}
-    const parts = Object.entries(byTier).map(([tier, usd]) => `${tier} $${usd.toFixed(2)}`);
-    if (parts.length) lines.push([["text", "  DeepSeek"], ["dim", ` ${label}, this machine: ${parts.join(", ")}`]]);
-  }
+  const week = q?.gemini?.week;
+  const lines: Segment[][] = [];
+  if (q?.error) lines.push(row("Quota check", ["warning", `failed: ${q.error}`]));
+  if (!week) return [...lines, row("Quota", ["warning", "no reading yet"])];
+  // What paced tiers use on the Gemini quota, and what they move to.
+  const [paced] = [...PACED].map((id) => TIERS[id]);
+  const at = paced.findIndex(([key]) => poolKey(key) === "antigravity/gemini-*");
+  const [usual, other] = [paced[at], paced[at + 1]].map(([key]) => nameOf(key));
+
+  const over = overPace(week, now);
+  const used = (1 - week.left) * 100;
+  const where = Math.round(over) === 0 ? "On pace" : `${Math.abs(Math.round(over))} ${over > 0 ? "over" : "under"}`;
+  lines.push(row("Gemini week", ["text", `${percent(used)} used, ${percent(used - over)} is on pace`]));
+  lines.push(row("", q!.saving ? ["warning", `${where}: ${other} until ${PACE.resumeUnder} under, then ${usual}`]
+    : [over > 0 ? "warning" : "success", `${where}: ${other} at ${PACE.stopOver} over, back to ${usual} at ${PACE.resumeUnder} under`]));
+  const five = q!.gemini!.fiveHour;
+  if (q!.holdUntil && q!.holdUntil > now) lines.push(row("5-hour", ["warning", `${five ? `${percent(five.left * 100)} left, ` : ""}${other} until it resets ${fromNow(q!.holdUntil, now)}`]));
+  else if (five) lines.push(row("5-hour", ["text", `${percent(five.left * 100)} left, ${other} under ${PACE.minFiveHourLeft}%`]));
+  const claude = Object.values(TIERS).flat().find(([key]) => poolKey(key) === "antigravity/claude-*");
+  const left = [q!.claude?.week && `${percent(q!.claude.week.left * 100)} left this week`, q!.claude?.fiveHour && `${percent(q!.claude.fiveHour.left * 100)} of its 5-hour limit`].filter(Boolean);
+  if (claude && left.length) lines.push(row(nameOf(claude[0]), ["text", left.join(", ")]));
+  const age = Math.round((now - q!.readAt!) / 60_000);
+  if (age * 60_000 > 2 * PACE.readEveryMs) lines.push(row("Read", ["warning", `${age < 120 ? `${age} min` : `${Math.round(age / 60)} hours`} ago${pace.hold && q!.error ? `, so ${other} for now` : ""}`]));
   return lines;
+}
+
+/** The log of this month and the last, oldest first. */
+function* logged(now: number) {
+  const month = new Date(now);
+  for (const at of [new Date(month.getFullYear(), month.getMonth() - 1, 1), month]) {
+    let text = "";
+    try { text = readFileSync(logFile(at), "utf8"); } catch {}
+    for (const line of text.split("\n")) {
+      try { yield { thisMonth: at === month, ...JSON.parse(line) }; } catch {}
+    }
+  }
+}
+
+/** The last time a tier's agents went to another model than the ones before them. */
+function lastSwitch(now: number): Segment[][] {
+  const model: Record<string, string> = {};
+  let last: any;
+  for (const e of logged(now)) {
+    if (e.event !== "start" && e.event !== "switch") continue;
+    if (model[e.tier] && model[e.tier] !== e.model) last = { ...e, from: model[e.tier] };
+    model[e.tier] = e.model;
+  }
+  if (!last) return [];
+  const [was, is] = namePair(last.from, last.model);
+  return [row("Last switch", ["text", `${when(Date.parse(last.at))}, ${last.tier}`]), row("", ["dim", `${was} to ${is}${last.reason ? `, ${last.reason}` : ""}`])];
+}
+
+/** What OpenRouter charged, per tier. */
+function spendLines(now: number): Segment[][] {
+  const spent: Record<string, Record<string, number>> = {};
+  for (const e of logged(now)) {
+    if (e.event !== "spend") continue;
+    const month = (spent[e.thisMonth ? "this month" : "last month"] ??= {});
+    month[e.tier] = (month[e.tier] ?? 0) + e.usd;
+  }
+  return Object.entries(spent).map(([month, tiers]) =>
+    row("DeepSeek", ["text", Object.entries(tiers).map(([tier, usd]) => `${tier} $${usd.toFixed(2)}`).join(", ")], ["dim", ` ${month}, this machine`]));
 }
 
 function showReport(registry: any): Report {
@@ -478,37 +572,37 @@ function showReport(registry: any): Report {
       const detail: Segment =
         s.state === "cooling" ? ["warning", `until ${when(s.until!)} (${fromNow(s.until!, now)}), ${s.note}`]
         : s.state === "unavailable" ? ["error", s.note!]
-        : s.state === "held" ? ["warning", `held back: ${s.note}`]
-        : s === chosen ? ["accent", PACED.has(id) ? "new ones start here" : "in use"]
+        : s.state === "held" ? ["warning", `held back: ${s.note}, ${s.back}`]
+        : s === chosen ? ["accent", "in use"]
         : ["dim", "ready"];
       lines.push([["dim", `  ${i + 1} `], mark, ["text", ` ${pad(s.key, width)}  `], ["dim", `${pad(s.level, 7)} `], detail]);
     });
   }
-  if (hasAntigravity(registry)) lines.push([], ...quotaLines(now));
-  lines.push([], [["dim", "▶ in use  ✓ ready  ◇ held back  ⏸ cooling down  ✗ unavailable    /tiers current · /tiers reset [provider|provider/model]"]]);
+  if (hasAntigravity(registry)) lines.push([], ...quotaLines(now), ...spendLines(now));
+  lines.push([], [["dim", "▶ in use  ✓ ready  ◇ held back  ⏸ cooling down  ✗ unavailable    /tiers · /tiers reset [provider|provider/model]"]]);
   return { title: "Model tiers", lines };
 }
 
+/** The short view: the quota, what each tier uses now, and the last switch. */
 function currentReport(registry: any): Report {
-  const cooldowns = read();
   const now = Date.now();
-  const lines: Segment[][] = [];
-  const width = Math.max(...Object.keys(TIERS).map((id) => id.length + 5));
-  for (const id of Object.keys(TIERS)) {
-    const chosen = pick(statusOf(id, registry, cooldowns, now));
-    const target: Segment = !chosen ? ["error", "no usable model"]
-      : chosen.state === "cooling" ? ["warning", `${chosen.key} (${chosen.level}), all cooling down; it frees up first`]
-      : ["text", `${chosen.key} (${chosen.level})`];
-    lines.push([["accent", `  ${pad(`tier/${id}`, width)}`], ["dim", " → "], target]);
+  const lines: Segment[][] = hasAntigravity(registry) ? [...quotaLines(now), []] : [];
+  for (const [id, { index, key, out, statuses }] of Object.entries(inEffect(registry))) {
+    // A model by two routes counts once, and only when both are cooling down.
+    const usable = statuses.filter((s) => s.state !== "unavailable");
+    const waiting = [...new Set(usable.map((s) => nameOf(s.key)))].flatMap((name) => {
+      const routes = usable.filter((s) => nameOf(s.key) === name);
+      return routes.every((s) => s.state === "cooling") ? [`${name} back ${fromNow(Math.min(...routes.map((s) => s.until!)), now)}`] : [];
+    });
+    if (out) { lines.push(row(id, ["error", `no model left: ${waiting.join(", ")}`])); continue; }
+    const next = PACED.has(id) && statuses.slice(index + 1).find((s) => s.state === "ready" && nameOf(s.key) !== nameOf(key));
+    lines.push(row(id, ["text", `${nameOf(key)} ${statuses[index].level}`], ["dim", next ? `, next ${nameOf(next.key)}` : ""], ["warning", waiting.length ? `; ${waiting.join(", ")}` : ""]));
   }
-  const active = Object.entries(cooldowns).filter(([, v]) => v.until > now).sort((a, b) => a[1].until - b[1].until);
-  lines.push([], [["accent", active.length ? "Cooling down" : "Nothing is cooling down."]]);
-  const lw = Math.max(0, ...active.map(([k]) => labelOf(k).length));
-  for (const [k, v] of active) {
-    lines.push([["text", `  ${pad(labelOf(k), lw)}  `], ["warning", `until ${when(v.until)} (${fromNow(v.until, now)})`], ["dim", `  ${why(v.reason)}`]]);
-  }
-  if (hasAntigravity(registry)) lines.push([], ...quotaLines(now));
-  return { title: "Model tiers in effect", lines };
+  if (!lines.length) lines.push([["dim", "None of the tiers' models are set up on this machine."]]);
+  const last = lastSwitch(now);
+  if (last.length) lines.push([], ...last);
+  lines.push([], [["dim", "/tiers show: every model, and what DeepSeek cost"]]);
+  return { title: "Model tiers", lines };
 }
 
 function reset(target = "all"): Report {
@@ -570,23 +664,48 @@ export default function (pi: ExtensionAPI) {
         const chosen = pick(statuses);
         if (!chosen) throw new Error(`tier/${id}: none of its models are available`);
         if (id !== "notary" && hasAntigravity(ctx.modelRegistry)) refreshQuota();
-        const thinkingLevel = (s: Status) => (ADJUSTABLE[id] ? request.thinkingLevel : s.level);
-        const last = request.state?.key ?? (request.previous && keyOf(request.previous.model));
-        const current = statuses.find((s) => s.key === last && (s.state === "ready" || s.state === "held"));
-        if (!PACED.has(id)) {
-          // Tool follow-ups stay on the model that answered, which keeps its prompt cache.
-          const model = request.reason === "continuation" && current ? current : chosen;
-          return { model: model.model, thinkingLevel: thinkingLevel(model) };
+        const last = request.previous && keyOf(request.previous.model);
+        const current = statuses.find((s) => s.key === last && s.state !== "unavailable");
+        let use = chosen;
+        if (current && request.reason !== "retry") {
+          // An Antigravity model waits inside its own turn for its tool results. Sending them to another model would leave
+          // two models working at once, so it finishes, or fails, first.
+          if (last!.startsWith("antigravity/") && inToolLoop(request.messages)) use = current;
+          // Other tool follow-ups stay on the model that answered, which keeps its prompt cache. Paced tiers move at once.
+          else if (request.reason === "continuation" && !PACED.has(id) && current.state === "ready") use = current;
         }
-        // A paced agent keeps its model for as long as that model works, whatever the pace does meanwhile.
-        const model = current ?? chosen;
-        if (request.reason === "direct" || request.state?.key === model.key) return { model: model.model, thinkingLevel: thinkingLevel(model) };
-        const skipped = model !== chosen ? [] : statuses.slice(0, statuses.indexOf(model)).map((s) => `${s.key}: ${s.note}`);
-        log("start", { tier: id, model: model.key, ...(last && last !== model.key && { from: last }), ...(skipped.length && { skipped }) });
-        return { model: model.model, thinkingLevel: thinkingLevel(model), state: { key: model.key } };
+        const route = { model: use.model, thinkingLevel: ADJUSTABLE[id] ? request.thinkingLevel : use.level };
+        const before = request.state?.key;
+        if (request.reason === "direct" || before === use.key) return route;
+        // Why it isn't on the model before; for a new agent, on the one ahead of it in the order.
+        const reason = before ? statuses.find((s) => s.key === before)?.note
+          : statuses.slice(0, statuses.indexOf(use)).findLast((s) => s.state !== "unavailable")?.note;
+        if (id !== "notary") log(before ? "switch" : "start", { tier: id, ...(before && { from: before }), model: use.key, ...(reason && { reason }) });
+        return { ...route, state: { key: use.key } };
       },
     } as any);
   }
+
+  // Each open session watches the shared files itself, so a fallback shows in all of them, whichever process hit it.
+  // Subagents have no screen; theirs shows in the session that started them. notify() never reaches the model.
+  let shown: InEffect | undefined;
+  let watch: ReturnType<typeof setInterval> | undefined;
+  const announce = (ctx: any) => {
+    if (!shown || !ctx?.hasUI) return;
+    const now = inEffect(ctx.modelRegistry);
+    const { warning, info } = changes(shown, now);
+    shown = now;
+    if (warning) ctx.ui.notify(warning, "warning");
+    if (info) ctx.ui.notify(info, "info");
+  };
+  pi.on("session_start", (_event: any, ctx: any) => {
+    clearInterval(watch);
+    if (!ctx.hasUI) return;
+    shown = inEffect(ctx.modelRegistry);
+    watch = setInterval(() => announce(ctx), WATCH_MS);
+    watch.unref();
+  });
+  pi.on("session_shutdown", () => clearInterval(watch));
 
   // Pi does not retry used-up quotas or lost logins. Record the failure, then reword the error as temporary so pi sends
   // the message again and route() picks the next model.
@@ -609,9 +728,7 @@ export default function (pi: ExtensionAPI) {
       return { message: { ...m, content: [...m.content, { type: "text", text: `\n\n${text}` }] } };
     }
     const lockout = recordFailure(key, m.errorMessage ?? "");
-    if (lockout && isShared(lockout.key) && ctx?.hasUI) {
-      ctx.ui.notify(`${labelOf(lockout.key)}: ${why(m.errorMessage)}; tier models skip it until ${when(lockout.until)}.`, "info");
-    }
+    announce(ctx);
     if (!lockout || !tier) return;
     const statuses = statusOf(tier, ctx.modelRegistry);
     const next = pick(statuses);
@@ -622,7 +739,7 @@ export default function (pi: ExtensionAPI) {
     }
     // Nothing left to try. Short waits are left to pi's own retries; otherwise say when each model is back.
     if (next.until! - Date.now() < 10 * 60_000) return;
-    const back = statuses.filter((s) => s.state === "cooling").map((s) => `${s.key}: ${s.note}, back ${when(s.until!)} (${fromNow(s.until!)}).`);
+    const back = statuses.filter((s) => s.state === "cooling").map((s) => `${s.key}: ${s.note}, ${s.back}.`);
     return { message: { ...m, errorMessage: [`tier/${tier} has no model left to use.`, ...back, "If your plan has changed since, /tiers reset antigravity clears this."].join("\n") } };
   });
 
@@ -635,15 +752,15 @@ export default function (pi: ExtensionAPI) {
     return box;
   });
 
-  const SUBCOMMANDS = ["show", "current", "reset"];
+  const SUBCOMMANDS = ["show", "reset"];
   pi.registerCommand("tiers", {
-    description: "Model tiers: /tiers [show] lists every tier, /tiers current shows what's in effect and cooling down, /tiers reset [all|provider|provider/model]",
+    description: "Model tiers: /tiers shows the quota and what each tier uses now, /tiers show lists every model and DeepSeek's cost, /tiers reset [all|provider|provider/model]",
     getArgumentCompletions: (prefix: string) => {
       const items = SUBCOMMANDS.filter((s) => s.startsWith(prefix.trim())).map((s) => ({ value: s, label: s }));
       return items.length ? items : null;
     },
     handler: async (args: string, ctx: any) => {
-      const [sub = "show", target] = args.trim().split(/\s+/).filter(Boolean);
+      const [sub = "current", target] = args.trim().split(/\s+/).filter(Boolean);
       if (hasAntigravity(ctx.modelRegistry)) refreshQuota();
       const report =
         sub === "show" ? showReport(ctx.modelRegistry)
@@ -651,7 +768,7 @@ export default function (pi: ExtensionAPI) {
         : sub === "reset" ? reset(target)
         : undefined;
       if (!report) {
-        ctx.ui.notify(`Unknown /tiers command "${sub}". Use show, current, or reset.`, "warning");
+        ctx.ui.notify(`Unknown /tiers command "${sub}". Use show or reset, or nothing for the short view.`, "warning");
         return;
       }
       pi.appendEntry<Report>(ENTRY, report);
