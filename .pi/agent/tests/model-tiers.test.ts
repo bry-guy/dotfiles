@@ -25,7 +25,7 @@ registerHooks({
   resolve: (spec, ctx, next) =>
     spec in STUBS ? { url: `data:text/javascript,${encodeURIComponent(STUBS[spec])}`, shortCircuit: true } : next(spec, ctx),
 });
-const { default: extension, nextQuota, overPace, paceOf, parseUsage } = await import("../extensions/model-tiers.ts");
+const { addUse, budgetOf, default: extension, forecastFrom, nextQuota, paceOf, parseUsage } = await import("../extensions/model-tiers.ts");
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const NEON = "antigravity/gemini-4-neon", HELIUM = "antigravity/gemini-helium", OPUS = "antigravity/claude-opus-5-5";
@@ -88,7 +88,7 @@ function load(absent = ["google-ai-ultra"]) {
         end(key: string, errorMessage?: string, cost = 0) { return this.finish(key, errorMessage, cost)?.errorMessage; },
       };
     },
-    async tiers(args = "show") {
+    async tiers(args = "") {
       await commands.tiers.handler(args, { modelRegistry, ui: { notify() {} } });
       return entries.at(-1).lines.map((l: any[]) => l.map(([, t]) => t).join("")).join("\n") as string;
     },
@@ -98,7 +98,14 @@ function load(absent = ["google-ai-ultra"]) {
 const quotaFile = join(DIR, "model-tiers-quota.json");
 const readJson = (file: string) => JSON.parse(readFileSync(file, "utf8"));
 const setQuota = (q: object) => writeFileSync(quotaFile, JSON.stringify({ triedAt: Date.now(), ...q }));
-const setReading = (r: Parameters<typeof usage>[0], prev?: any) => setQuota(nextQuota(prev, parseUsage(usage(r))));
+const NONE = { main: 0, paced: 0 };
+/** A week in which main and the agents each used this much of the Gemini quota a day. */
+const history = (main = 10, paced = 0, claude = 0, now = Date.now()): any => ({
+  since: now - 8 * DAY,
+  hours: Array.from({ length: 7 * 24 }, (_, i) => ({ at: now - (7 * 24 - 1 - i) * HOUR, main: main / 24, paced: paced / 24, claude: claude / 24 })),
+});
+/** With main at 10% a day and a week to go, main needs 70%. */
+const setReading = (r: Parameters<typeof usage>[0], h = history()) => setQuota(nextQuota(undefined, h, parseUsage(usage(r)), NONE).quota);
 const setAgy = (script: string) => writeFileSync(AGY, `#!/bin/sh\necho x >> "${HOME}/calls"\n${script}\n`, { mode: 0o755 });
 const calls = () => (existsSync(join(HOME, "calls")) ? readFileSync(join(HOME, "calls"), "utf8").length / 2 : 0);
 const events = () => readdirSync(DIR).filter((f) => f.startsWith("model-tiers-log"))
@@ -132,45 +139,102 @@ test("each tier's first model, and the Claude login only for the advisor", () =>
   assert.equal(pi.session("subagent").ask(), `${HELIUM} medium`);
 });
 
-test("pace: leaves at 10 points over, comes back at 5 under, and stays put in between", () => {
-  const start = Date.now(), end = start + 7 * DAY;
-  let q: any;
-  const at = (hours: number, used: number) => {
-    const now = start + hours * HOUR;
-    q = nextQuota(q, parseUsage(usage({ week: 1 - used / 100, weekReset: end - now }, now), now), now);
-    return paceOf(q, now).hold;
-  };
-  // An even pace to 85% is about 0.506 points an hour.
-  assert.equal(at(20, 15), false); // 5 over
-  assert.equal(at(20, 20.5), true); // 10 over
-  for (const h of [25, 30, 35, 40, 45, 50]) assert.equal(at(h, 20.5), true, `flapped at ${h}h`); // back to 5 under by 50.4h
-  assert.equal(at(51, 20.5), false);
-  for (const used of [22, 26, 30, 35]) assert.equal(at(51, used), false, `flapped at ${used}%`);
-  assert.equal(at(51, 36), true);
+test("a drop is split by what each side's requests cost, and waits for a long job to report", () => {
+  const now = Date.now();
+  let h = addUse(undefined, 4, 0, { main: 3, paced: 1 }, now);
+  assert.deepEqual([h.hours[0].main, h.hours[0].paced], [3, 1]);
+  h = addUse(h, 2, 0, NONE, now + 60_000); // Someone is using it, but no request has ended.
+  assert.equal(h.hours[0].main, 3);
+  h = addUse(h, 2, 0, { main: 0, paced: 5 }, now + 120_000);
+  assert.equal(h.hours.reduce((t, x) => t + x.paced, 0), 5);
+  // Nothing ran here for over an hour: another machine, which counts as main's.
+  h = addUse(addUse(h, 1, 0, NONE, now + 3 * HOUR), 1, 0, NONE, now + 5 * HOUR);
+  assert.equal(h.hours.reduce((t, x) => t + x.main, 0), 5);
 });
 
-test("pace: a new week starts clean, also when the last one ended over pace", () => {
+test("main's forecast follows its use, and starts from a guess", () => {
   const now = Date.now();
-  const over = nextQuota(undefined, parseUsage(usage({ week: 0.01, weekReset: 10 * 60_000 }, now), now), now);
-  assert.equal(paceOf(over, now).hold, true);
-  assert.equal(paceOf(over, now + 11 * 60_000).hold, false); // Reset since the reading.
-  const later = now + HOUR;
-  const fresh = nextQuota(over, parseUsage(usage({ week: 0.97, weekReset: 7 * DAY - 50 * 60_000 }, later), later), later);
-  assert.equal(paceOf(fresh, later).hold, false);
+  assert.equal(Math.round(forecastFrom(history(8), now).mainPerDay), 8);
+  assert.equal(forecastFrom({ since: now, hours: [] }, now).mainPerDay, 10);
+  const idleNight = history(8);
+  assert.ok(forecastFrom(idleNight, now + 10 * HOUR).mainPerDay > 7);
+  const oddDay = history(8);
+  for (const x of oddDay.hours.slice(24, 48)) x.main *= 4; // Five days ago, so only the week's average sees it.
+  assert.ok(forecastFrom(oddDay, now).mainPerDay < 12);
+  const pickedUp = history(2);
+  for (const x of pickedUp.hours.slice(-48)) x.main = 16 / 24;
+  assert.ok(forecastFrom(pickedUp, now).mainPerDay > 11);
 });
 
-test("pace: under 20% of the 5-hour limit holds until that limit resets", () => {
+test("another plan starts main's history over; a regular reset keeps it", () => {
   const now = Date.now();
-  const q = nextQuota(undefined, parseUsage(usage({ week: 0.9, five: 0.15 }, now), now), now);
+  const first = nextQuota(undefined, history(20), parseUsage(usage({ week: 0.2, weekReset: 2 * DAY }, now), now), NONE, now);
+  assert.equal(first.quota.saving, true);
+  const upgraded = nextQuota(first.quota, first.history, parseUsage(usage({ week: 0.8, weekReset: 2 * DAY }, now), now), NONE, now + 60_000);
+  assert.equal(upgraded.quota.forecast!.mainPerDay, 10);
+  assert.equal(upgraded.quota.saving, false);
+  const later = now + 2 * DAY + HOUR;
+  const nextWeek = nextQuota(first.quota, first.history, parseUsage(usage({ week: 0.97, weekReset: 7 * DAY - HOUR }, later), later), NONE, later);
+  assert.ok(nextWeek.quota.forecast!.mainPerDay > 14);
+});
+
+test("under 20% of the 5-hour limit holds until that limit resets", () => {
+  const now = Date.now();
+  const read = (prev: any, five: number, at: number) => nextQuota(prev, history(1), parseUsage(usage({ week: 0.9, five }, at), at), NONE, at).quota;
+  const q = read(undefined, 0.15, now);
   assert.equal(paceOf(q, now).hold, true);
-  const recovered = nextQuota(q, parseUsage(usage({ week: 0.9, five: 0.3 }, now + HOUR), now + HOUR), now + HOUR);
+  const recovered = read(q, 0.3, now + HOUR);
   assert.equal(paceOf(recovered, now + HOUR).hold, true);
   assert.equal(paceOf({ ...recovered, readAt: now + 3 * HOUR }, now + 3 * HOUR).hold, false);
 });
 
-test("an unused quota with no reset time is on pace; an answer without one is an error", () => {
-  assert.equal(overPace({ left: 1 }), 0);
+test("an answer without a weekly limit is an error", () => {
   assert.throws(() => parseUsage('{"command":{"data":{"groups":[]}}}'), /no weekly Gemini limit/);
+});
+
+/** Runs simulated weeks of 10-minute steps from a cold start. main: percent wanted per day; workers: per hour. */
+function simulate(weeks: number, main: (day: number) => number, workers: (day: number, hour: number) => number) {
+  const out = [{ main: 0, workers: 0, deepseek: 0, short: 0, switches: 0, left: 100 }].slice(1);
+  let quota: any, h: any, hold = false, t = 0;
+  for (let w = 0; w < weeks; w++) {
+    const week = { main: 0, workers: 0, deepseek: 0, short: 0, switches: 0, left: 100 };
+    for (const end = t + 7 * DAY; t < end; t += HOUR / 6) {
+      const day = Math.floor(t / DAY), hour = (t % DAY) / HOUR;
+      const wanted = hour >= 9 && hour < 22 ? main(day) / 78 : 0;
+      const m = Math.min(wanted, week.left);
+      let p = workers(day, hour) / 6;
+      if (hold) { week.deepseek += p; p = 0; }
+      p = Math.min(p, week.left - m);
+      week.left -= m + p; week.main += m; week.workers += p; week.short += wanted - m;
+      if (!m && !p && !workers(day, hour)) continue; // Nobody is there to ask for a reading.
+      ({ quota, history: h } = nextQuota(quota, h, { gemini: { week: { left: week.left / 100, resetAt: end } } }, { main: m, paced: p }, t));
+      if (paceOf(quota, t).hold !== hold) { hold = !hold; week.switches++; }
+    }
+    out.push(week);
+  }
+  return out;
+}
+const workday = (busy: number, weekend: number) => (d: number) => (d % 7 < 5 ? busy : weekend);
+const daytime = (n: number) => (_: number, hour: number) => (hour >= 9 && hour < 23 ? n : 0);
+
+test("simulated weeks: main gets what it wants, workers get the rest, and nothing flips back and forth", () => {
+  const weeks = {
+    steady: simulate(3, workday(9, 5), daytime(1)),
+    heavyMain: simulate(3, workday(16, 6), daytime(1)),
+    quietMain: simulate(3, workday(2, 1), daytime(1)),
+    burst: simulate(3, workday(9, 5), (d) => (d % 7 === 2 || d % 7 === 3 ? 3 : 0)),
+    swarm: simulate(3, workday(9, 5), () => 4),
+    oddDay: simulate(3, (d) => (d === 8 ? 40 : workday(9, 5)(d)), daytime(1)),
+  };
+  if (process.env.SHOW_WEEKS) console.table(Object.fromEntries(Object.entries(weeks).flatMap(([name, ws]) =>
+    ws.map((w, i) => [`${name} ${i + 1}`, Object.fromEntries(Object.entries(w).map(([k, v]) => [k, Math.round(v)]))]))));
+  for (const [name, ws] of Object.entries(weeks)) for (const [i, w] of ws.entries()) {
+    assert.ok(w.short < 5, `${name} week ${i + 1}: main was ${w.short.toFixed(1)}% short`);
+    assert.ok(w.left < 12, `${name} week ${i + 1}: ${w.left.toFixed(1)}% went unused`);
+    assert.ok(w.switches <= 6, `${name} week ${i + 1}: ${w.switches} switches`);
+  }
+  assert.ok(weeks.quietMain[2].workers > 80);
+  assert.ok(weeks.heavyMain[2].workers < 15);
 });
 
 test("workers: Opus 5.5 to its end, then Helium on pace, then DeepSeek over pace", () => {
@@ -197,7 +261,7 @@ test("running agents move with the pace, both ways, by their next request", () =
   assert.equal(w.ask("continuation"), `${HELIUM} xhigh`);
   assert.equal(w.ask(), `${DEEPSEEK} max`);
   assert.deepEqual(events().map((e) => [e.event, e.from, e.model]), [["start", undefined, DEEPSEEK], ["switch", DEEPSEEK, HELIUM], ["switch", HELIUM, DEEPSEEK]]);
-  assert.match(events().at(-1).reason, /50 points over pace/);
+  assert.match(events().at(-1).reason, /main is on track to use all of the 50% left/);
 });
 
 test("an Antigravity model that fails inside its turn is replaced at once", () => {
@@ -249,6 +313,15 @@ test("the advisor's final answer says when a stand-in gave it", () => {
   assert.equal(advisor.finish(NEON, undefined, 0, [{ type: "text", text: "looking" }, { type: "toolCall" }]), undefined);
   assert.equal(advisor.finish(NEON).content[1].text, "\n\n(This advice is from gemini-4-neon, standing in for claude-opus-5-6: weekly allowance used up.)");
   assert.equal(load().session("main").finish(NEON), undefined);
+});
+
+test("requests note what they'd cost, for main or for the paced tiers", () => {
+  const pi = load();
+  const m = (tier: string) => pi.session(tier).end(NEON);
+  m("main"); m("advisor"); m("subagent");
+  pi.session("worker").end(OPUS); // Another quota.
+  const lines = readFileSync(join(DIR, "model-tiers-use.jsonl"), "utf8").trim().split("\n").map((l) => Object.keys(JSON.parse(l))[0]);
+  assert.deepEqual(lines, ["main", "main", "paced"]);
 });
 
 test("Antigravity's two quotas run out separately; a lost login covers both", () => {
@@ -305,7 +378,7 @@ test("every open session warns once per fallback, whichever process hit it, and 
     for (const h of await all(1)) assert.match(h[0], /^warning: tier\/worker moved from Opus 5\.5 to Helium: quota used up, back .+ \(in 3h/);
     setReading({ week: 0.5 });
     for (const h of await all(2)) {
-      assert.match(h[1], /^warning: tier\/worker moved from Helium to DeepSeek: 50 points over pace, back .+ at the earliest\.\ntier\/subagent moved from/);
+      assert.match(h[1], /^warning: tier\/worker moved from Helium to DeepSeek: main is on track to use all of the 50% left, back by .+, sooner if main uses less\.\ntier\/subagent moved from/);
       assert.doesNotMatch(h[1], /tier\/(main|advisor)/);
     }
     setReading({ week: 0.96 });
@@ -336,7 +409,8 @@ test("reads agy once for many requests, without the Gemini key, and logs the cha
   await until(() => !!readJson(quotaFile).readAt);
   assert.equal(calls(), 1);
   assert.equal(readJson(quotaFile).saving, true);
-  assert.match(events().find((e) => e.event === "pace").why, /50 points over pace/);
+  assert.match(events().find((e) => e.event === "pace").why, /main is on track to use all of the 50% left/);
+  assert.equal(readJson(join(DIR, "model-tiers-history.json")).hours.length, 1);
   for (let i = 0; i < 20; i++) pi.session("main").ask();
   assert.equal(calls(), 1);
 });
@@ -348,7 +422,7 @@ test("a failed check is kept with its reason and not repeated at once", async ()
   await until(() => !!readJson(quotaFile).error);
   pi.session("main").ask();
   assert.equal(calls(), 1);
-  assert.match(await pi.tiers(), /quota check failed: unexpected argument: usage/);
+  assert.match(await pi.tiers(), /The quota check is failing: unexpected argument: usage\./);
 });
 
 test("work machines never start agy and see no quota lines", async () => {
@@ -357,48 +431,51 @@ test("work machines never start agy and see no quota lines", async () => {
   assert.equal(existsSync(quotaFile), false);
 });
 
-test("/tiers show lists every model, with what DeepSeek cost per tier", async () => {
-  setReading({ week: 0.5 });
+const lines = (text: string) => text.split("\n").map((l) => l.trimEnd()).join("\n");
+
+test("/tiers: the workers' budget, then what each tier uses now and next", async () => {
   const pi = load();
+  // 3 days to go: main needs 30 of the 44% left, and workers use 7% a day. Opus 5.5 has 2 days left in it.
+  setReading({ week: 0.44, weekReset: 3 * DAY, claude: 0.4 }, history(10, 7, 20));
+  const text = lines(await pi.tiers());
+  assert.match(text, new RegExp(`^Workers can spend about 14% of this week's Gemini quota\\.
+44% is left until \\w{3},? .+[AP]M, and main is on track to use 30%\\.
+
+           now        next
+main       Neon       Opus 5\\.5
+advisor    Opus 5\\.6   Neon
+worker     Opus 5\\.5   Helium ~\\w{3}
+subagent   Helium     DeepSeek ~\\w{3}$`));
+});
+
+test("/tiers once the budget is spent, with a limit hit and DeepSeek's cost", async () => {
+  const pi = load();
+  setReading({ week: 0.25, weekReset: 3 * DAY, claude: 0 });
+  pi.session("worker").end(OPUS, OPUS_OUT);
   pi.session("worker").end(DEEPSEEK, undefined, 1.25);
   pi.session("subagent").end(DEEPSEEK, undefined, 0.5);
-  const text = await pi.tiers();
-  assert.match(text, /gemini-helium .*held back: 50 points over pace, back .+ at the earliest/);
-  assert.match(text, /DeepSeek +worker \$1\.25, subagent \$0\.50 this month, this machine/);
+  const text = lines(await pi.tiers());
+  assert.match(text, /^Workers are off this week's Gemini quota, to save it for main\.\n25% is left until .+, and main is on track to use all of it\.\n\n/);
+  assert.match(text, /\nmain +Neon +Opus 5\.5 ~\w{3}\n/); // Main runs out before the reset.
+  assert.match(text, /\nworker +DeepSeek +Opus 5\.5 ~\d+.[AP]M\n/);
+  assert.match(text, /\nsubagent +DeepSeek +Helium by \w{3}\n/);
+  assert.match(text, /\nDeepSeek cost \$1\.75 this month on this machine \(worker \$1\.25, subagent \$0\.50\)$/);
 });
 
-test("/tiers is short: the quota, its thresholds, each tier's model, and the last switch", async () => {
-  const pi = load();
-  // 4 days in: 48.6% is on pace.
-  setReading({ week: 0.44, weekReset: 3 * DAY, five: 0.71, claude: 0.4 });
-  pi.session("subagent").ask();
-  assert.equal(await pi.tiers(""), `
-Gemini week  56% used, 49% is on pace
-             7 over: DeepSeek at 10 over, back to Helium at 5 under
-5-hour       71% left, DeepSeek under 20%
-Opus 5.5     40% left this week
-
-main         Neon high
-advisor      Opus 5.6 xhigh
-worker       Opus 5.5 medium, next Helium
-subagent     Helium medium, next DeepSeek
-
-/tiers show: every model, and what DeepSeek cost`.trim());
-
-  setReading({ week: 0.4, weekReset: 3 * DAY, five: 0.1, claude: 0 });
-  pi.session("worker").end(OPUS, OPUS_OUT);
-  pi.session("subagent").ask();
-  const text = await pi.tiers("");
-  assert.match(text, /11 over: DeepSeek until 5 under, then Helium\n5-hour +10% left, DeepSeek until it resets in 2h\n/);
-  assert.match(text, /\nworker +DeepSeek max; Opus 5\.5 back in 3h\n/);
-  assert.match(text, /\nLast switch  .+, subagent\n +Helium to DeepSeek, 5-hour limit was under 20%\n/);
-});
-
-test("/tiers says when the reading is missing or old", async () => {
-  const pi = load();
+test("/tiers says when it's guessing, failing, or missing something", async () => {
   setQuota({});
-  assert.match(await pi.tiers(""), /^Quota +no reading yet/);
-  setReading({ week: 0.9 });
+  assert.match(await load().tiers(), /^The quota hasn't been read yet\./);
+  setReading({ week: 0.9 }, { since: Date.now() - 1.5 * DAY, hours: [] });
+  assert.match(await load().tiers(), /\nMain's share is partly a guess until Pi has watched it for 3 days \(1 so far\)\.\n/);
+  assert.match(lines(await load(["google-ai-ultra", "openrouter"]).tiers()), /\nsubagent +Helium +DeepSeek \(not logged in\)\n?/);
   setQuota({ ...readJson(quotaFile), readAt: Date.now() - 45 * 60_000, error: "no answer in 30 seconds" });
-  assert.match(await pi.tiers(""), /^Quota check  failed: no answer in 30 seconds\n[^]+\nRead +45 min ago, so DeepSeek for now\n/);
+  assert.match(await load().tiers(), /^The quota check is failing: no answer in 30 seconds\.\nWorkers are off the Gemini quota until it works\. The last reading is 45m old:\n/);
+});
+
+test("/tiers during a 5-hour hold: a worker on Opus has Helium next, since the hold ends first", async () => {
+  setReading({ week: 0.62, weekReset: 3 * DAY, five: 0.12, claude: 0.4 }, history(9, 8, 20));
+  const text = lines(await load().tiers());
+  assert.match(text, /^Workers are off the Gemini quota until the 5-hour limit resets at /);
+  assert.match(text, /\nworker +Opus 5\.5 +Helium ~\w{3}\n/);
+  assert.match(text, /\nsubagent +DeepSeek +Helium ~\d+.[AP]M/);
 });

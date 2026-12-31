@@ -1,10 +1,10 @@
 // Virtual models tier/main, tier/advisor, tier/worker, tier/subagent and tier/notary: each tries its models in order and
 // skips a model (or every model that shares its quota) for a while after it hits a limit, loses its login, or is retired.
 // The message that hit the error is sent again to the next model.
-// tier/worker and tier/subagent also pace themselves: they leave Antigravity's Gemini quota to tier/main while it's being
-// used up too fast. Every open session shows a warning when a tier falls back, and a note when it returns.
+// tier/worker and tier/subagent also keep to a budget: the week's Gemini quota on Antigravity, minus what tier/main is on
+// track to use. Every open session shows a warning when a tier falls back, and a note when it returns.
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
@@ -58,16 +58,21 @@ const CHEAPEST_HOST = new Set(["deepseek/deepseek-v4.1-flash-1214"]);
 // Tiers whose thinking level can be changed in the session; the others always use the level listed above.
 const ADJUSTABLE: Record<string, Level[]> = { main: ["off", "low", "medium", "high", "xhigh"] };
 
-// Tiers held to the pace below.
+// Tiers that spend only what tier/main leaves over. Everything else on the Gemini quota counts as main's use.
 const PACED = new Set(["worker", "subagent"]);
-// Starting guesses; tune them against the log (model-tiers-log-<month>.jsonl). Points are percent of the week's quota.
+// Percent of the week's Gemini quota, unless it says otherwise. The budget itself comes from use; these only shape it.
 const PACE = {
-  weeklyTarget: 85, // Use this much of the week's Gemini quota by the time it resets.
-  stopOver: 10, // Leave it once use is this far ahead of an even pace to the target...
-  resumeUnder: 5, // ...and return once it's this far behind. The gap keeps agents from flipping back and forth.
-  minFiveHourLeft: 20, // Below this much of the 5-hour limit, leave it until that limit resets.
+  // Main's forecast is its average day over the last week, or over the last days when those were busier. A week covers
+  // weekends and idle nights; the shorter average notices when main picks up.
+  historyDays: 7,
+  recentDays: 3,
+  learnDays: 3, // With less history than this, the missing days count as mainGuess.
+  mainGuess: 10,
+  dayWorth: [5, 15], // Once the budget is spent, agents return when it's back to what they use in a day, within these.
+  workerGuess: 5, // Their day before there's a day of theirs to go by.
+  minFiveHourLeft: 20, // Percent of the 5-hour limit. Below it, agents leave the quota to main until that limit resets.
   readEveryMs: 5 * 60_000, // One reading per machine. Each agy start is heavy, so not more often.
-  staleAfterMs: 30 * 60_000, // Leave it when readings fail and the last good one is older than this.
+  staleAfterMs: 30 * 60_000, // Leave the quota alone when readings fail and the last good one is older than this.
 };
 // How often an open session looks for a tier that changed models, whichever process caused it.
 const WATCH_MS = 3_000;
@@ -78,6 +83,8 @@ const WATCH_MS = 3_000;
 const AGENT_DIR = join(homedir(), ".pi/agent");
 const COOLDOWN_FILE = join(AGENT_DIR, "model-tiers-cooldown.json");
 const QUOTA_FILE = join(AGENT_DIR, "model-tiers-quota.json");
+const HISTORY_FILE = join(AGENT_DIR, "model-tiers-history.json");
+const USE_FILE = join(AGENT_DIR, "model-tiers-use.jsonl"); // Requests since the last reading.
 type Cooldown = { until: number; strikes: number; reason?: string };
 
 const LIMITED = /429|rate.?limit|quota|usage limit|insufficient|billing|exhausted|overloaded|529|allowance/i;
@@ -211,6 +218,7 @@ const namePair = (a: string, b: string) =>
 const inToolLoop = (messages: any[] = []) =>
   messages.slice(messages.findLastIndex((m) => m.role === "assistant") + 1).some((m) => m.role === "toolResult");
 const isTierModel = (key: string) => Object.values(TIERS).some((t) => t.some(([k]) => k === key));
+const percent = (n: number) => `${Math.round(n)}%`;
 const when = (at: number) => new Date(at).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 /** "in 3d 4h", "in 2h 5m", "in 12m". */
 function fromNow(at: number, now = Date.now()) {
@@ -248,12 +256,17 @@ type Quota = {
   error?: string;
   gemini?: Pool;
   claude?: Pool;
-  /** Paced tiers are leaving the Gemini quota alone: over pace, and not back under it yet. */
+  forecast?: Forecast;
+  /** Paced tiers are leaving the Gemini quota alone: the budget is spent and hasn't rebuilt yet. */
   saving?: boolean;
   /** Same, until the 5-hour limit resets. */
   holdUntil?: number;
 };
-const WEEK_MS = 7 * 24 * 3_600_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const WEEK_MS = 7 * DAY_MS;
+const GEMINI = "antigravity/gemini-*";
+const CLAUDE = "antigravity/claude-*";
 
 const readQuota = (): Quota | undefined => {
   try {
@@ -281,39 +294,97 @@ export function parseUsage(text: string, now = Date.now()): { gemini: Pool & { w
   return pools as { gemini: Pool & { week: Window }; claude?: Pool };
 }
 
-/** Points used ahead of (+) or behind (-) an even pace to the weekly target. */
-export function overPace(week: Window, now = Date.now()): number {
-  const start = week.resetAt === undefined ? now : week.resetAt - WEEK_MS;
-  return (1 - week.left) * 100 - Math.min(1, Math.max(0, now - start) / WEEK_MS) * PACE.weeklyTarget;
+// Who used how much. A reading only says what's left, so each drop is split by what the requests in between would cost at
+// API prices, which is how Google counts. Use on another machine, or by agy itself, can't be told apart: it counts as main's
+// when nothing ran here.
+type Use = { main: number; paced: number };
+type Hour = Use & { at: number; claude: number };
+export type History = {
+  since: number;
+  /** Percent of each weekly quota used, by the hour. */
+  hours: Hour[];
+  /** A drop that no finished request explains yet: a long job reports its tokens only at its end. */
+  open?: Use & { drop: number; since: number };
+};
+type Forecast = { mainPerDay: number; pacedPerDay: number; claudePerDay: number; dayWorth: number; days: number };
+
+/** Adds a drop in what's left (in percent) to the history, split between main and the paced tiers. */
+export function addUse(history: History | undefined, drop: number, claude: number, use: Use, now: number): History {
+  const h: History = history ?? { since: now, hours: [] };
+  const hours = h.hours.filter((x) => now - x.at < PACE.historyDays * DAY_MS);
+  const at = Math.floor(now / HOUR_MS) * HOUR_MS;
+  let hour = hours.at(-1);
+  if (hour?.at !== at) hours.push((hour = { at, main: 0, paced: 0, claude: 0 }));
+  hour.claude += claude;
+  const open = h.open ?? { main: 0, paced: 0, drop: 0, since: now };
+  const total = { main: open.main + use.main, paced: open.paced + use.paced, drop: open.drop + drop, since: open.since };
+  const cost = total.main + total.paced;
+  if (total.drop > 0 && (cost > 0 || now - total.since > HOUR_MS)) {
+    const main = cost > 0 ? total.main / cost : 1;
+    hour.main += total.drop * main;
+    hour.paced += total.drop * (1 - main);
+    return { since: h.since, hours };
+  }
+  return { since: h.since, hours, ...((total.drop > 0 || cost > 0) && { open: total }) };
 }
 
-/** Turns a new reading into the shared state, deciding once for everyone whether to leave the Gemini quota alone. */
-export function nextQuota(prev: Quota | undefined, reading: ReturnType<typeof parseUsage>, now = Date.now()): Quota {
+/** What each side uses in a day, from its recent use. */
+export function forecastFrom(h: History, now: number): Forecast {
+  const days = Math.min(PACE.historyDays, (now - h.since) / DAY_MS);
+  const sum = (of: keyof Use | "claude", within = PACE.historyDays * DAY_MS) =>
+    h.hours.reduce((t, x) => (now - x.at < within ? t + x[of] : t), 0);
+  const missing = Math.max(0, PACE.learnDays - days);
+  const mainPerDay = Math.max(
+    (sum("main") + missing * PACE.mainGuess) / (days + missing),
+    missing ? 0 : sum("main", PACE.recentDays * DAY_MS) / PACE.recentDays,
+  );
+  // Agents come in bursts, so what they use in a day is averaged over the days they ran.
+  const busy = Array.from({ length: PACE.historyDays }, (_, i) =>
+    h.hours.reduce((t, x) => (Math.floor((now - x.at) / DAY_MS) === i ? t + x.paced : t), 0)).filter((d) => d > 0.5);
+  const typical = busy.length ? busy.reduce((a, b) => a + b) / busy.length : PACE.workerGuess;
+  const [least, most] = PACE.dayWorth;
+  return { mainPerDay, pacedPerDay: sum("paced", DAY_MS), claudePerDay: sum("claude", DAY_MS), dayWorth: Math.min(most, Math.max(least, typical)), days };
+}
+
+/** The agents' budget: what's left, minus what main is on track to use until the reset. In percent of the week's quota. */
+export function budgetOf(week: Window, f: Forecast, now: number) {
+  const days = Math.max(0, (week.resetAt ?? now + WEEK_MS) - now) / DAY_MS;
+  const left = week.left * 100;
+  const main = f.mainPerDay * days;
+  // Near the reset, whatever is left would only expire, so less is enough to return.
+  return { left, main, spare: left - main, enough: Math.max(PACE.dayWorth[0], f.dayWorth * Math.min(1, days)) };
+}
+
+/** Turns a new reading into the shared state, deciding once for everyone whether the agents' budget is spent. */
+export function nextQuota(prev: Quota | undefined, history: History | undefined, reading: ReturnType<typeof parseUsage>, use: Use, now = Date.now()): { quota: Quota; history: History } {
   const { week, fiveHour } = reading.gemini;
-  const over = overPace(week, now);
-  const before = prev?.gemini?.week?.resetAt;
-  const newWeek = week.left > 0.99 || (before !== undefined && (before <= now || (week.resetAt ?? 0) - before > 24 * 3_600_000));
-  const saving = over >= PACE.stopOver || (!!prev?.saving && !newWeek && over > -PACE.resumeUnder);
+  const old = prev?.gemini?.week;
+  const newWeek = (last?: Window, next?: Window) => last?.resetAt !== undefined && (last.resetAt <= now || (next?.resetAt ?? 0) - last.resetAt > DAY_MS);
+  const drop = (last?: Window, next?: Window) => (!last || !next ? 0 : Math.max(0, (newWeek(last, next) ? 1 : last.left) - next.left) * 100);
+  // More left before the week is over means another plan or a reset by Google. Percent of the old quota say nothing then.
+  const changed = !!old && week.left - old.left > 0.03 && (old.resetAt ?? 0) > now;
+  const next = changed ? addUse(undefined, 0, 0, { main: 0, paced: 0 }, now) : addUse(history, drop(old, week), drop(prev?.claude?.week, reading.claude?.week), use, now);
+  const forecast = forecastFrom(next, now);
+  const { spare, enough } = budgetOf(week, forecast, now);
+  const saving = spare <= 0 || (!!prev?.saving && !changed && !newWeek(old, week) && spare < enough);
   const low = fiveHour && fiveHour.left * 100 < PACE.minFiveHourLeft ? fiveHour.resetAt ?? now + PACE.staleAfterMs : 0;
   const holdUntil = Math.max(low, prev?.holdUntil ?? 0);
-  return { triedAt: prev?.triedAt ?? now, readAt: now, ...reading, saving, ...(holdUntil > now && { holdUntil }) };
+  return { quota: { triedAt: prev?.triedAt ?? now, readAt: now, ...reading, forecast, saving, ...(holdUntil > now && { holdUntil }) }, history: next };
 }
 
-const points = (n: number) => `${Math.abs(Math.round(n))} point${Math.abs(Math.round(n)) === 1 ? "" : "s"}`;
-type Pace = { hold: boolean; note: string; back?: string };
+type Pace = { hold: boolean; note: string; back?: string; until?: number };
 /** Whether paced tiers may use Antigravity's Gemini quota now, why, and when they get it back. */
 export function paceOf(q: Quota | undefined, now = Date.now()): Pace {
   // An old reading is still good if the machine was just idle: a new one is on its way with the first request.
   if (q?.error && now - (q.readAt ?? 0) > PACE.staleAfterMs) return { hold: true, note: `quota check failed: ${q.error}`, back: "back when the check works again" };
   const week = q?.gemini?.week;
-  if (!q || !week) return { hold: false, note: "quota not read yet" };
-  if (q.holdUntil && q.holdUntil > now) return { hold: true, note: `5-hour limit was under ${PACE.minFiveHourLeft}%`, back: backAt(q.holdUntil, now) };
+  if (!q || !week || !q.forecast) return { hold: false, note: "quota not read yet" };
+  if (q.holdUntil && q.holdUntil > now) return { hold: true, note: `5-hour limit was under ${PACE.minFiveHourLeft}%`, back: backAt(q.holdUntil, now), until: q.holdUntil };
   if (week.resetAt !== undefined && week.resetAt <= now) return { hold: false, note: "the week just reset" };
-  const over = overPace(week, now);
-  const note = Math.round(over) === 0 ? "on pace" : `${points(over)} ${over > 0 ? "over" : "under"} pace`;
-  if (!q.saving) return { hold: false, note };
-  const earliest = now + ((over + PACE.resumeUnder) / PACE.weeklyTarget) * WEEK_MS;
-  return { hold: true, note, back: `${backAt(Math.min(earliest, week.resetAt ?? Infinity), now)} at the earliest` };
+  const { left, main, spare } = budgetOf(week, q.forecast, now);
+  if (!q.saving) return { hold: false, note: `${percent(spare)} to spend` };
+  const until = week.resetAt ?? now + WEEK_MS;
+  return { hold: true, note: main >= left ? `main is on track to use all of the ${percent(left)} left` : `main is on track to use ${percent(main)}, and ${percent(left)} is left`, back: `back by ${when(until)}, sooner if main uses less`, until };
 }
 
 /** Appends to this month's log: pace changes, which model each agent starts on, every switch, and what OpenRouter charged. */
@@ -321,6 +392,36 @@ const logFile = (at: Date) => join(AGENT_DIR, `model-tiers-log-${at.getFullYear(
 function log(event: string, data: Record<string, unknown>) {
   const at = new Date();
   try { appendFileSync(logFile(at), `${JSON.stringify({ at: at.toISOString(), event, ...data })}\n`); } catch {}
+}
+
+const readHistory = (): History | undefined => {
+  try {
+    const h = JSON.parse(readFileSync(HISTORY_FILE, "utf8"));
+    return Array.isArray(h?.hours) ? h : undefined;
+  } catch { return undefined; }
+};
+/** Notes what a request on the Gemini quota would cost at API prices; every process adds to the same file. */
+function noteUse(m: any, paced: boolean, registry: any) {
+  const price = registry?.find("google", m.model)?.cost ?? { input: 3, output: 15, cacheRead: 0.15 };
+  const cost = ["input", "output", "cacheRead"].reduce((t, k) => t + (m.usage?.[k] ?? 0) * price[k], 0) / 1e6;
+  if (cost > 0) try { appendFileSync(USE_FILE, `${JSON.stringify(paced ? { paced: cost } : { main: cost })}\n`); } catch {}
+}
+/** Takes what was noted since the last reading. The rename keeps a request that ends meanwhile for the next one. */
+function takeUse(): Use {
+  const use = { main: 0, paced: 0 };
+  const taken = `${USE_FILE}.taken`;
+  try {
+    renameSync(USE_FILE, taken);
+    for (const line of readFileSync(taken, "utf8").split("\n")) {
+      try {
+        const e = JSON.parse(line);
+        use.main += e.main ?? 0;
+        use.paced += e.paced ?? 0;
+      } catch {}
+    }
+    rmSync(taken);
+  } catch {}
+  return use;
 }
 
 /** Starts a new reading in the background when the last one is old. The caller never waits for it. */
@@ -365,11 +466,12 @@ function refreshQuota(now = Date.now()) {
     try {
       const at = Date.now();
       const prev = readQuota();
-      const next = nextQuota(prev, parseUsage(out, at), at);
+      const { quota: next, history } = nextQuota(prev, readHistory(), parseUsage(out, at), takeUse(), at);
+      replaceFile(HISTORY_FILE, history);
       replaceFile(QUOTA_FILE, { ...next, triedAt: now });
       const was = !!prev?.saving || (prev?.holdUntil ?? 0) > at;
       const is = paceOf(next, at);
-      if (was !== is.hold) log("pace", { leaveGeminiQuota: is.hold, why: is.note, weekLeft: next.gemini!.week!.left, fiveHourLeft: next.gemini!.fiveHour?.left });
+      if (was !== is.hold) log("pace", { leaveGeminiQuota: is.hold, why: is.note, weekLeft: next.gemini!.week!.left, fiveHourLeft: next.gemini!.fiveHour?.left, forecast: next.forecast });
     } catch (e) { failed(e instanceof SyntaxError ? "agy's answer wasn't JSON" : (e as Error).message); }
   }));
   // Don't keep a finished pi process open for this.
@@ -407,7 +509,7 @@ function statusOf(id: string, registry: any, cooldowns = read(), now = Date.now(
     if (registry.hasConfiguredAuth?.(model) === false) return { key, level, model, state: "unavailable", note: "not logged in" };
     const lock = lockOn(cooldowns, key);
     if (lock && lock.until > now) return { key, level, model, state: "cooling", until: lock.until, note: why(lock.reason), back: backAt(lock.until, now) };
-    if (pace?.hold && poolKey(key) === "antigravity/gemini-*") return { key, level, model, state: "held", note: pace.note, back: pace.back };
+    if (pace?.hold && poolKey(key) === GEMINI) return { key, level, model, state: "held", note: pace.note, back: pace.back };
     return { key, level, model, state: "ready" };
   });
 }
@@ -450,158 +552,103 @@ function changes(before: InEffect, now: InEffect): { warning?: string; info?: st
   return { ...(fell.length && { warning: fell.join("\n") }), ...(returned.length && { info: returned.join("\n") }) };
 }
 
-/** Names of agents and settings that route through each tier, e.g. { subagent: ["Explore", "general-purpose"] }. */
-function tierUsers(): Record<string, string[]> {
-  const users: Record<string, string[]> = {};
-  const add = (tier: string, who: string) => (users[tier] ??= []).includes(who) || users[tier].push(who);
-  const agentsDir = join(homedir(), ".pi/agent/agents");
-  try {
-    for (const file of readdirSync(agentsDir)) {
-      if (!file.endsWith(".md") || file.includes("##")) continue;
-      const tier = readFileSync(join(agentsDir, file), "utf8").match(/^model:\s*tier\/(\w+)/m)?.[1];
-      if (tier) add(tier, file.slice(0, -3));
-    }
-  } catch {}
-  try {
-    const walk = (v: any, top: string) => {
-      if (typeof v === "string") v.startsWith("tier/") && add(v.slice(5), top);
-      else if (v && typeof v === "object") {
-        if (v.provider === "tier" && typeof v.id === "string") add(v.id, top);
-        for (const child of Object.values(v)) walk(child, top);
-      }
-    };
-    const settings = JSON.parse(readFileSync(join(homedir(), ".pi/agent/settings.json"), "utf8"));
-    for (const [top, v] of Object.entries(settings)) if (top !== "enabledModels") walk(v, top);
-    const first = settings.enabledModels?.[0];
-    if (typeof first === "string" && first.startsWith("tier/")) add(first.slice(5).split(":")[0], "new sessions");
-  } catch {}
-  return users;
-}
-
 // /tiers output goes into the transcript as a custom entry: it stays on screen and is never sent to the model.
 type Segment = [style: string, text: string];
 type Report = { title: string; lines: Segment[][] };
 const ENTRY = "model-tiers-report";
-const MARK: Record<Status["state"], Segment> = { ready: ["success", "✓"], held: ["warning", "◇"], cooling: ["warning", "⏸"], unavailable: ["error", "✗"] };
 const pad = (s: string, n: number) => s.padEnd(n);
 
-const row = (label: string, ...rest: Segment[]): Segment[] => [["text", pad(label, 13)], ...rest];
-const percent = (n: number) => `${Math.round(n)}%`;
+/** A day or an hour, as rough as the forecast behind it: "4 PM", "Sat", "Jan 12". */
+function roughly(at: number, now: number) {
+  const show = (o: Intl.DateTimeFormatOptions) => new Date(at).toLocaleString(undefined, o);
+  return at - now < 20 * HOUR_MS ? show({ hour: "numeric" }) : at - now < 6.5 * DAY_MS ? show({ weekday: "short" }) : show({ month: "short", day: "numeric" });
+}
 
-/** Where the quota stands and what crosses each threshold. */
-function quotaLines(now: number): Segment[][] {
+/** The agents' budget in plain words: how much, and why. */
+function budgetLines(now: number): Segment[][] {
   const q = readQuota();
   const pace = paceOf(q, now);
   const week = q?.gemini?.week;
   const lines: Segment[][] = [];
-  if (q?.error) lines.push(row("Quota check", ["warning", `failed: ${q.error}`]));
-  if (!week) return [...lines, row("Quota", ["warning", "no reading yet"])];
-  // What paced tiers use on the Gemini quota, and what they move to.
-  const [paced] = [...PACED].map((id) => TIERS[id]);
-  const at = paced.findIndex(([key]) => poolKey(key) === "antigravity/gemini-*");
-  const [usual, other] = [paced[at], paced[at + 1]].map(([key]) => nameOf(key));
-
-  const over = overPace(week, now);
-  const used = (1 - week.left) * 100;
-  const where = Math.round(over) === 0 ? "On pace" : `${Math.abs(Math.round(over))} ${over > 0 ? "over" : "under"}`;
-  lines.push(row("Gemini week", ["text", `${percent(used)} used, ${percent(used - over)} is on pace`]));
-  lines.push(row("", q!.saving ? ["warning", `${where}: ${other} until ${PACE.resumeUnder} under, then ${usual}`]
-    : [over > 0 ? "warning" : "success", `${where}: ${other} at ${PACE.stopOver} over, back to ${usual} at ${PACE.resumeUnder} under`]));
-  const five = q!.gemini!.fiveHour;
-  if (q!.holdUntil && q!.holdUntil > now) lines.push(row("5-hour", ["warning", `${five ? `${percent(five.left * 100)} left, ` : ""}${other} until it resets ${fromNow(q!.holdUntil, now)}`]));
-  else if (five) lines.push(row("5-hour", ["text", `${percent(five.left * 100)} left, ${other} under ${PACE.minFiveHourLeft}%`]));
-  const claude = Object.values(TIERS).flat().find(([key]) => poolKey(key) === "antigravity/claude-*");
-  const left = [q!.claude?.week && `${percent(q!.claude.week.left * 100)} left this week`, q!.claude?.fiveHour && `${percent(q!.claude.fiveHour.left * 100)} of its 5-hour limit`].filter(Boolean);
-  if (claude && left.length) lines.push(row(nameOf(claude[0]), ["text", left.join(", ")]));
-  const age = Math.round((now - q!.readAt!) / 60_000);
-  if (age * 60_000 > 2 * PACE.readEveryMs) lines.push(row("Read", ["warning", `${age < 120 ? `${age} min` : `${Math.round(age / 60)} hours`} ago${pace.hold && q!.error ? `, so ${other} for now` : ""}`]));
+  if (q?.error) lines.push([["warning", `The quota check is failing: ${q.error}.`]]);
+  if (!week || !q?.forecast) return [...lines, [["text", q?.error ? "Workers are off the Gemini quota until it works." : "The quota hasn't been read yet."]]];
+  const b = budgetOf(week, q.forecast, now);
+  const reset = week.resetAt === undefined ? "the reset" : new Date(week.resetAt).toLocaleString(undefined, { weekday: "short", hour: "numeric" });
+  const left = Math.round(b.left), main = Math.round(b.main);
+  if (pace.hold && q.error) lines.push([["warning", `Workers are off the Gemini quota until it works. The last reading is ${fromNow(2 * now - q.readAt!, now).slice(3)} old:`]]);
+  else if (pace.hold && q.holdUntil && q.holdUntil > now) lines.push([["warning", `Workers are off the Gemini quota until the 5-hour limit resets at ${new Date(q.holdUntil).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.`]]);
+  else if (pace.hold) lines.push([["warning", "Workers are off this week's Gemini quota, to save it for main."]]);
+  else lines.push([["success", `Workers can spend about ${Math.max(0, left - main)}% of this week's Gemini quota.`]]);
+  lines.push([["text", `${left}% is left until ${reset}, and main is on track to use ${main >= left ? "all of it" : `${main}%`}.`]]);
+  if (q.forecast.days < PACE.learnDays) {
+    lines.push([["dim", `Main's share is partly a guess until Pi has watched it for ${PACE.learnDays} days (${q.forecast.days < 1 ? "less than one" : Math.floor(q.forecast.days)} so far).`]]);
+  }
+  if (q.saving && b.spare > 0) lines.push([["text", `Workers return at ${Math.max(1, Math.round(b.enough))}% to spare; it's ${Math.max(0, left - main)}% now.`]]);
   return lines;
 }
+/** What the paced tiers use instead of the Gemini quota. */
+const standIn = () => nameOf(TIERS[[...PACED][0]].at(-1)![0]);
 
-/** The log of this month and the last, oldest first. */
-function* logged(now: number) {
-  const month = new Date(now);
-  for (const at of [new Date(month.getFullYear(), month.getMonth() - 1, 1), month]) {
-    let text = "";
-    try { text = readFileSync(logFile(at), "utf8"); } catch {}
-    for (const line of text.split("\n")) {
-      try { yield { thisMonth: at === month, ...JSON.parse(line) }; } catch {}
-    }
+/** What a tier changes to next, and roughly when. */
+function nextFor(id: string, { index, out, statuses }: InEffect[string], now: number): string {
+  const q = readQuota();
+  const current = statuses[index];
+  const name = nameOf(current.key);
+  // Whatever comes back first of the models ahead of it (or of all, when nothing is left)...
+  const back = statuses.filter((s, i) => (out ? s.state === "cooling" : i < index && nameOf(s.key) !== name))
+    .flatMap((s) => (s.state === "cooling" ? [{ s, at: s.until! }] : s.state === "held" ? [{ s, at: paceOf(q, now).until ?? Infinity }] : []))
+    .sort((a, b) => a.at - b.at)[0];
+  // ...or the current one's quota runs out, at the rate of the last day (main's at its forecast, since agents stop for it).
+  const f = q?.forecast;
+  const pool = poolKey(current.key);
+  const week = pool === GEMINI ? q?.gemini?.week : pool === CLAUDE ? q?.claude?.week : undefined;
+  let ends = Infinity;
+  if (week && f) {
+    const b = budgetOf(week, f, now);
+    const [amount, perDay] = pool === CLAUDE ? [b.left, f.claudePerDay] : PACED.has(id) ? [b.spare, f.pacedPerDay] : [b.left, f.mainPerDay];
+    if (perDay > 0) ends = now + (Math.max(0, amount) / perDay) * DAY_MS;
+    if (ends > (week.resetAt ?? now + WEEK_MS)) ends = Infinity;
   }
+  if (back && back.at <= ends) {
+    const by = back.s.state === "held" && q?.saving && !(q.holdUntil && q.holdUntil > now) ? "by " : "~";
+    return `${nameOf(back.s.key)}${back.at < Infinity ? ` ${by}${roughly(back.at, now)}` : ""}`;
+  }
+  const after = statuses.slice(index + 1).filter((s) => nameOf(s.key) !== name);
+  const to = after.find((s) => s.state === "ready" || (s.state === "held" && (paceOf(q, now).until ?? Infinity) < ends)) ?? after.find((s) => s.state === "held") ?? after[0];
+  if (!to) return "";
+  if (to.state === "unavailable") return `${nameOf(to.key)} (${to.note})`;
+  return `${nameOf(to.key)}${ends < Infinity ? ` ~${roughly(ends, now)}` : ""}`;
 }
 
-/** The last time a tier's agents went to another model than the ones before them. */
-function lastSwitch(now: number): Segment[][] {
-  const model: Record<string, string> = {};
-  let last: any;
-  for (const e of logged(now)) {
-    if (e.event !== "start" && e.event !== "switch") continue;
-    if (model[e.tier] && model[e.tier] !== e.model) last = { ...e, from: model[e.tier] };
-    model[e.tier] = e.model;
+/** What OpenRouter charged this month, per tier. */
+function spendLine(now: number): Segment[][] {
+  const spent: Record<string, number> = {};
+  let text = "";
+  try { text = readFileSync(logFile(new Date(now)), "utf8"); } catch {}
+  for (const line of text.split("\n")) {
+    if (!line.includes('"spend"')) continue;
+    try {
+      const e = JSON.parse(line);
+      spent[e.tier] = (spent[e.tier] ?? 0) + e.usd;
+    } catch {}
   }
-  if (!last) return [];
-  const [was, is] = namePair(last.from, last.model);
-  return [row("Last switch", ["text", `${when(Date.parse(last.at))}, ${last.tier}`]), row("", ["dim", `${was} to ${is}${last.reason ? `, ${last.reason}` : ""}`])];
+  const total = Object.values(spent).reduce((a, b) => a + b, 0);
+  const dollars = (n: number) => `$${n.toFixed(2)}`;
+  return total ? [[["text", `${standIn()} cost ${dollars(total)} this month on this machine`], ["dim", ` (${Object.entries(spent).map(([tier, usd]) => `${tier} ${dollars(usd)}`).join(", ")})`]]] : [];
 }
 
-/** What OpenRouter charged, per tier. */
-function spendLines(now: number): Segment[][] {
-  const spent: Record<string, Record<string, number>> = {};
-  for (const e of logged(now)) {
-    if (e.event !== "spend") continue;
-    const month = (spent[e.thisMonth ? "this month" : "last month"] ??= {});
-    month[e.tier] = (month[e.tier] ?? 0) + e.usd;
-  }
-  return Object.entries(spent).map(([month, tiers]) =>
-    row("DeepSeek", ["text", Object.entries(tiers).map(([tier, usd]) => `${tier} $${usd.toFixed(2)}`).join(", ")], ["dim", ` ${month}, this machine`]));
-}
-
-function showReport(registry: any): Report {
-  const cooldowns = read();
+/** The agents' budget, then what each tier uses now and changes to next. */
+function report(registry: any): Report {
   const now = Date.now();
-  const users = tierUsers();
-  const width = Math.max(...Object.values(TIERS).flat().map(([k]) => k.length));
-  const lines: Segment[][] = [];
-  for (const id of Object.keys(TIERS)) {
-    if (lines.length) lines.push([]);
-    lines.push([["accent", `tier/${id}`], ["dim", users[id]?.length ? `  used by ${users[id].join(", ")}` : "  not used by any agent or setting"]]);
-    const statuses = statusOf(id, registry, cooldowns, now);
-    const chosen = pick(statuses);
-    statuses.forEach((s, i) => {
-      const mark: Segment = s === chosen ? ["accent", "▶"] : MARK[s.state];
-      const detail: Segment =
-        s.state === "cooling" ? ["warning", `until ${when(s.until!)} (${fromNow(s.until!, now)}), ${s.note}`]
-        : s.state === "unavailable" ? ["error", s.note!]
-        : s.state === "held" ? ["warning", `held back: ${s.note}, ${s.back}`]
-        : s === chosen ? ["accent", "in use"]
-        : ["dim", "ready"];
-      lines.push([["dim", `  ${i + 1} `], mark, ["text", ` ${pad(s.key, width)}  `], ["dim", `${pad(s.level, 7)} `], detail]);
-    });
-  }
-  if (hasAntigravity(registry)) lines.push([], ...quotaLines(now), ...spendLines(now));
-  lines.push([], [["dim", "▶ in use  ✓ ready  ◇ held back  ⏸ cooling down  ✗ unavailable    /tiers · /tiers reset [provider|provider/model]"]]);
-  return { title: "Model tiers", lines };
-}
-
-/** The short view: the quota, what each tier uses now, and the last switch. */
-function currentReport(registry: any): Report {
-  const now = Date.now();
-  const lines: Segment[][] = hasAntigravity(registry) ? [...quotaLines(now), []] : [];
-  for (const [id, { index, key, out, statuses }] of Object.entries(inEffect(registry))) {
-    // A model by two routes counts once, and only when both are cooling down.
-    const usable = statuses.filter((s) => s.state !== "unavailable");
-    const waiting = [...new Set(usable.map((s) => nameOf(s.key)))].flatMap((name) => {
-      const routes = usable.filter((s) => nameOf(s.key) === name);
-      return routes.every((s) => s.state === "cooling") ? [`${name} back ${fromNow(Math.min(...routes.map((s) => s.until!)), now)}`] : [];
-    });
-    if (out) { lines.push(row(id, ["error", `no model left: ${waiting.join(", ")}`])); continue; }
-    const next = PACED.has(id) && statuses.slice(index + 1).find((s) => s.state === "ready" && nameOf(s.key) !== nameOf(key));
-    lines.push(row(id, ["text", `${nameOf(key)} ${statuses[index].level}`], ["dim", next ? `, next ${nameOf(next.key)}` : ""], ["warning", waiting.length ? `; ${waiting.join(", ")}` : ""]));
-  }
-  if (!lines.length) lines.push([["dim", "None of the tiers' models are set up on this machine."]]);
-  const last = lastSwitch(now);
-  if (last.length) lines.push([], ...last);
-  lines.push([], [["dim", "/tiers show: every model, and what DeepSeek cost"]]);
+  const lines: Segment[][] = hasAntigravity(registry) ? [...budgetLines(now), []] : [];
+  const tiers = Object.entries(inEffect(registry));
+  if (!tiers.length) return { title: "Model tiers", lines: [[["dim", "None of the tiers' models are set up on this machine."]]] };
+  const row = (id: string, current: Segment, next: string): Segment[] => [["text", pad(id, 11)], [current[0], pad(current[1], 11)], ["dim", next]];
+  lines.push(row("", ["dim", "now"], "next"));
+  for (const [id, tier] of tiers) lines.push(row(id, tier.out ? ["error", "none left"] : ["accent", nameOf(tier.key)], nextFor(id, tier, now)));
+  const signIn = Object.entries(read()).filter(([, v]) => v.until > now && LOGGED_OUT.test(v.reason ?? "")).map(([key]) => key.split("/")[0]);
+  const extra: Segment[][] = [...signIn.map((p): Segment[] => [["warning", `${p} needs a new sign-in.`]]), ...spendLine(now)];
+  if (extra.length) lines.push([], ...extra);
   return { title: "Model tiers", lines };
 }
 
@@ -713,6 +760,7 @@ export default function (pi: ExtensionAPI) {
     const m = event.message;
     if (m?.role !== "assistant") return;
     const key = `${m.provider}/${m.model}`;
+    if (poolKey(key) === GEMINI) noteUse(m, ctx?.model?.provider === "tier" && PACED.has(ctx.model.id), ctx?.modelRegistry);
     if (!isTierModel(key)) return;
     const tier = ctx?.model?.provider === "tier" && TIERS[ctx.model.id] ? (ctx.model.id as string) : undefined;
     if (tier && m.provider === "openrouter" && m.usage?.cost?.total > 0) {
@@ -752,26 +800,20 @@ export default function (pi: ExtensionAPI) {
     return box;
   });
 
-  const SUBCOMMANDS = ["show", "reset"];
+  const SUBCOMMANDS = ["reset"];
   pi.registerCommand("tiers", {
-    description: "Model tiers: /tiers shows the quota and what each tier uses now, /tiers show lists every model and DeepSeek's cost, /tiers reset [all|provider|provider/model]",
+    description: "Model tiers: /tiers shows the workers' budget and what each tier uses now and next, /tiers reset [all|provider|provider/model] ends cooldowns",
     getArgumentCompletions: (prefix: string) => {
       const items = SUBCOMMANDS.filter((s) => s.startsWith(prefix.trim())).map((s) => ({ value: s, label: s }));
       return items.length ? items : null;
     },
     handler: async (args: string, ctx: any) => {
-      const [sub = "current", target] = args.trim().split(/\s+/).filter(Boolean);
+      const [sub, target] = args.trim().split(/\s+/).filter(Boolean);
       if (hasAntigravity(ctx.modelRegistry)) refreshQuota();
-      const report =
-        sub === "show" ? showReport(ctx.modelRegistry)
-        : sub === "current" ? currentReport(ctx.modelRegistry)
-        : sub === "reset" ? reset(target)
-        : undefined;
-      if (!report) {
-        ctx.ui.notify(`Unknown /tiers command "${sub}". Use show or reset, or nothing for the short view.`, "warning");
-        return;
-      }
-      pi.appendEntry<Report>(ENTRY, report);
+      // "show" and "current" were views of their own once.
+      if (!sub || sub === "show" || sub === "current") pi.appendEntry<Report>(ENTRY, report(ctx.modelRegistry));
+      else if (sub === "reset") pi.appendEntry<Report>(ENTRY, reset(target));
+      else ctx.ui.notify(`Unknown /tiers command "${sub}". Use /tiers, or /tiers reset.`, "warning");
     },
   });
 }
