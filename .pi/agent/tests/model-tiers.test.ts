@@ -18,7 +18,8 @@ const AGY = join(HOME, "agy");
 process.env.AGY_BIN = AGY;
 
 const STUBS: Record<string, string> = {
-  "@earendil-works/pi-ai/compat": "export const openAICompletionsApi = () => ({ streamSimple() {} });",
+  "@earendil-works/pi-ai/compat": `const api = () => ({ streamSimple: (m) => ({ result: async () => m.answer }) });
+    export const openAICompletionsApi = api, googleGenerativeAIApi = api;`,
   "@earendil-works/pi-tui": "export class Box { addChild() {} } export class Text {}",
 };
 registerHooks({
@@ -34,15 +35,16 @@ const GEMINI_OUT = "agy rate limit (ResourceExhausted): Antigravity quota exhaus
 const OPUS_OUT = "agy rate limit (ResourceExhausted): Antigravity quota exhausted; resets in 3h0m0s";
 
 /** The shape `agy usage --json` prints. */
-const usage = ({ week = 1, weekReset = 7 * DAY, five = 1, claude = 1 } = {}, now = Date.now()) => JSON.stringify({
+const usage = ({ week = 1, weekReset = 7 * DAY, five = 1, fiveReset = 2 * HOUR, claude = 1, claudeFive = 1 } = {}, now = Date.now()) => JSON.stringify({
   status: "SUCCESS",
   command: { name: "usage", data: { groups: [
     { name: "Gemini Models", buckets: [
       { id: "gemini-weekly", window: "weekly", remaining_fraction: week, reset_time: new Date(now + weekReset).toISOString() },
-      { id: "gemini-5h", window: "5h", remaining_fraction: five, reset_time: new Date(now + 2 * HOUR).toISOString() },
+      { id: "gemini-5h", window: "5h", remaining_fraction: five, reset_time: new Date(now + fiveReset).toISOString() },
     ] },
     { name: "Claude and GPT models", buckets: [
       { id: "3p-weekly", window: "weekly", remaining_fraction: claude, reset_time: "1970-01-01T00:00:00Z" },
+      { id: "3p-5h", window: "5h", remaining_fraction: claudeFive, reset_time: new Date(now + fiveReset).toISOString() },
     ] },
   ] } },
 });
@@ -50,19 +52,27 @@ const usage = ({ week = 1, weekReset = 7 * DAY, five = 1, claude = 1 } = {}, now
 /** Loads the extension as pi would. `absent` lists providers that aren't signed in. */
 function load(absent = ["google-ai-ultra"]) {
   const tiers: Record<string, any> = {}, on: Record<string, any> = {}, commands: Record<string, any> = {};
+  const providers: Record<string, any> = {};
   const entries: any[] = [], notices: string[] = [];
   extension({
-    registerProvider() {}, registerEntryRenderer() {},
+    registerProvider: (name: string, p: any) => { providers[name] = p; }, registerEntryRenderer() {},
     registerVirtualModel: (v: any) => { tiers[v.id] = v; },
     registerCommand: (name: string, c: any) => { commands[name] = c; },
     on: (name: string, f: any) => { on[name] = f; },
     appendEntry: (_: string, report: any) => entries.push(report),
   } as any);
-  const modelRegistry = { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (m: any) => !absent.includes(m.provider) };
+  const modelRegistry = { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: (m: any) => !absent.includes(m.provider), getApiKeyForProvider: async () => "test-key" };
   const model = (key: string) => ({ provider: key.split("/")[0], id: key.slice(key.indexOf("/") + 1) });
   const screen = { hasUI: true, modelRegistry, ui: { notify: (text: string, type: string) => notices.push(`${type}: ${text}`) } };
   return {
     notices,
+    /** A request by a background worker, which no session sees. */
+    background: async (key: string, usd: number) => {
+      const { provider, id } = model(key);
+      await providers[provider].streamSimple({ provider, id, answer: { provider, model: id, usage: { cost: { total: usd } } } }).result();
+    },
+    /** A provider's response arrives with these headers. */
+    answered: (headers: Record<string, string>) => on.after_provider_response({ status: 200, headers }),
     /** Opens this session's screen, which starts watching for tiers that change. */
     open: () => on.session_start({ reason: "startup" }, screen),
     close: () => on.session_shutdown({}, screen),
@@ -94,6 +104,14 @@ function load(absent = ["google-ai-ultra"]) {
     },
   };
 }
+
+/** Stands in for OpenRouter; nothing else is fetched. */
+let openRouter: { usage_daily: number; usage_monthly: number } | undefined;
+globalThis.fetch = (async (url: string) => {
+  assert.equal(url, "https://openrouter.ai/api/v1/key");
+  if (!openRouter) throw new Error("offline");
+  return { json: async () => ({ data: openRouter }) };
+}) as any;
 
 const quotaFile = join(DIR, "model-tiers-quota.json");
 const readJson = (file: string) => JSON.parse(readFileSync(file, "utf8"));
@@ -128,6 +146,7 @@ beforeEach(() => {
   rmSync(join(HOME, "calls"), { force: true });
   mkdirSync(DIR, { recursive: true });
   setAgy("exit 1");
+  openRouter = undefined;
 });
 
 test("each tier's first model, and the Claude login only for the advisor", () => {
@@ -375,14 +394,13 @@ test("every open session warns once per fallback, whichever process hit it, and 
     await Promise.all(sessions.map(hear));
     // A subagent has no screen, and this process has none open.
     load().session("worker").end(OPUS, OPUS_OUT);
-    for (const h of await all(1)) assert.match(h[0], /^warning: tier\/worker moved from Opus 5\.5 to Helium: quota used up, back .+ \(in 3h/);
+    for (const h of await all(1)) assert.match(h[0], /^warning: worker: Opus 5\.5 -> Helium\nOpus 5\.5 quota used up\. Opus 5\.5 back .+ \(in 3h\)\.$/);
     setReading({ week: 0.5 });
     for (const h of await all(2)) {
-      assert.match(h[1], /^warning: tier\/worker moved from Helium to DeepSeek: main is on track to use all of the 50% left, back by .+, sooner if main uses less\.\ntier\/subagent moved from/);
-      assert.doesNotMatch(h[1], /tier\/(main|advisor)/);
+      assert.match(h[1], /^warning: worker: Helium -> DeepSeek\nsubagent: Helium -> DeepSeek\nGemini weekly budget used up; the rest is kept for main\. Helium back by .+, sooner if main is quiet\.$/);
     }
     setReading({ week: 0.96 });
-    for (const h of await all(3)) assert.equal(h[2], "info: tier/worker is back on Helium.\ntier/subagent is back on Helium.");
+    for (const h of await all(3)) assert.equal(h[2], "info: worker: back on Helium\nsubagent: back on Helium");
     await new Promise((r) => setTimeout(r, 7_000)); // Two more looks: nothing is repeated.
     assert.deepEqual((await ask()).map((h) => h.length), [3, 3, 3, 3]);
   } finally { for (const p of sessions) p.kill(); }
@@ -393,11 +411,11 @@ test("the session that hits the limit warns at once, and once when nothing is le
   pi.open();
   const main = pi.session("main");
   main.end(NEON, GEMINI_OUT);
-  assert.match(pi.notices[0], /^warning: tier\/main moved from Neon to Opus 5\.5: quota used up, back/);
+  assert.match(pi.notices[0], /^warning: main: Neon -> Opus 5\.5\nNeon quota used up\. Neon back .+ \(in 2d 2h\)\.\n\nsubagent: Helium -> DeepSeek\n/);
   main.end(OPUS, OPUS_OUT);
   main.end(OPUS, OPUS_OUT);
   assert.equal(pi.notices.length, 2);
-  assert.match(pi.notices[1], /^warning: tier\/main has no model left\. Neon: .+; Opus 5\.5: .+/);
+  assert.match(pi.notices[1], /^warning: main has stopped: no model left\.\nNeon back .+\nOpus 5\.5 back [^\n]+\n\nworker: Opus 5\.5 -> DeepSeek\n/);
   pi.close();
 });
 
@@ -422,7 +440,7 @@ test("a failed check is kept with its reason and not repeated at once", async ()
   await until(() => !!readJson(quotaFile).error);
   pi.session("main").ask();
   assert.equal(calls(), 1);
-  assert.match(await pi.tiers(), /The quota check is failing: unexpected argument: usage\./);
+  assert.match(await pi.tiers(), /Can't be read now: unexpected argument: usage\n/);
 });
 
 test("work machines never start agy and see no quota lines", async () => {
@@ -431,51 +449,155 @@ test("work machines never start agy and see no quota lines", async () => {
   assert.equal(existsSync(quotaFile), false);
 });
 
+/** Half an hour of readings ending `ago`, with this use per hour in percent, main and the agents spending as `use` says. */
+function run(end: any, perHour: { week?: number; five?: number; claude?: number; claudeFive?: number }, use = { main: 1, paced: 2 }, ago = 0, h: any = history(10, 8, 14)) {
+  const now = Date.now() - ago;
+  let quota: any;
+  for (let i = 6; i >= 0; i--) {
+    const at = now - i * 5 * 60_000;
+    const r = { week: 1, five: 1, claude: 1, claudeFive: 1, weekReset: 3.5 * DAY, fiveReset: 2 * HOUR, ...end };
+    for (const [k, v] of Object.entries(perHour)) r[k] += (v / 100) * (i / 12);
+    r.weekReset += now - at;
+    r.fiveReset += now - at;
+    ({ quota, history: h } = nextQuota(quota, h, parseUsage(usage(r, at), at), use, at));
+  }
+  setQuota({ ...quota, triedAt: Date.now() });
+}
 const lines = (text: string) => text.split("\n").map((l) => l.trimEnd()).join("\n");
+/** One row of the view, its columns set apart by bars. */
+const rowOf = (text: string, name: string) => lines(text).split("\n").find((l) => l.trimStart().startsWith(name))?.trim().replace(/ {2,}/g, " | ") ?? "";
+const claudeHeaders = () => {
+  const reset = (ms: number) => String(Math.round((Date.now() + ms) / 1000));
+  return {
+    "anthropic-ratelimit-unified-5h-utilization": "0.0967", "anthropic-ratelimit-unified-5h-reset": reset(2 * HOUR),
+    "anthropic-ratelimit-unified-7d-utilization": "0.22", "anthropic-ratelimit-unified-7d-reset": reset(3 * DAY),
+  };
+};
 
-test("/tiers: the workers' budget, then what each tier uses now and next", async () => {
+test("/tiers: what each tier uses, when it runs out and what's next, then every plan and key", async () => {
   const pi = load();
-  // 3 days to go: main needs 30 of the 44% left, and workers use 7% a day. Opus 5.5 has 2 days left in it.
-  setReading({ week: 0.44, weekReset: 3 * DAY, claude: 0.4 }, history(10, 7, 20));
+  // 12% an hour of the 5-hour limit: 26% to go until agents stop, in 2h 10m. Opus has 40% left at 4% an hour.
+  run({ week: 0.62, five: 0.46, fiveReset: 3 * HOUR, claude: 0.4, claudeFive: 0.55 }, { week: 3, five: 12, claude: 4, claudeFive: 9 });
+  pi.answered(claudeHeaders());
+  pi.answered({ "content-type": "text/event-stream" }); // Another provider's.
+  openRouter = { usage_daily: 0.4, usage_monthly: 3.52 };
+  await pi.background("google/gemini-3.5-flash-lite", 0.05);
   const text = lines(await pi.tiers());
-  assert.match(text, new RegExp(`^Workers can spend about 14% of this week's Gemini quota\\.
-44% is left until \\w{3},? .+[AP]M, and main is on track to use 30%\\.
+  assert.equal(text.replace(/day starts at [^.]+\./, "day starts at X.").replace(/(week +38% +)\d+%/, "$1N%"), `          now       runs out   then
+main      Neon      no         Opus 5.5
+worker    Opus 5.5  in 10h     Helium
+subagent  Helium    in 2h 10m  DeepSeek
+advisor   Opus 5.6  no         Neon
 
-           now        next
-main       Neon       Opus 5\\.5
-advisor    Opus 5\\.6   Neon
-worker     Opus 5\\.5   Helium ~\\w{3}
-subagent   Helium     DeepSeek ~\\w{3}$`));
+Google plan            used  workers stop at
+  Gemini 5-hour        54%   80%
+  Gemini week          38%   N%
+  Opus 5-hour          45%   100%
+  Opus week            60%   100%
+
+Claude plan            used
+  5-hour               10%
+  week                 22%
+
+API keys               today   this month
+  OpenRouter           $0.40   $3.52
+  Gemini               $0.05   $0.05
+  OpenRouter's day starts at X. Gemini counts only Pi on this machine.`);
 });
 
-test("/tiers once the budget is spent, with a limit hit and DeepSeek's cost", async () => {
+test("/tiers: more agents means less time", async () => {
   const pi = load();
-  setReading({ week: 0.25, weekReset: 3 * DAY, claude: 0 });
+  const left = async (five: number) => { run({ week: 0.9, five: 0.6, fiveReset: 4.5 * HOUR }, { week: 0.1, five }); return rowOf(await pi.tiers(), "subagent"); };
+  assert.equal(await left(10), "subagent | Helium | in 4h | DeepSeek");
+  assert.equal(await left(40), "subagent | Helium | in 1h | DeepSeek");
+  assert.equal(await left(5), "subagent | Helium | no | DeepSeek");
+});
+
+test("/tiers: a tier that fell back shows when the better model returns", async () => {
+  const pi = load();
+  run({ week: 0.62, five: 0.19, fiveReset: 2 * HOUR, claude: 0.4 }, { week: 3, five: 12, claude: 4 });
+  let text = await pi.tiers();
+  assert.match(rowOf(text, "subagent"), /^subagent \| DeepSeek \| no \| Helium back \d+:\d\d.[AP]M$/);
+  assert.equal(rowOf(text, "worker"), "worker | Opus 5.5 | in 10h | Helium"); // The hold ends first.
+  assert.equal(rowOf(text, "Gemini 5-hour"), "Gemini 5-hour | 81% | 80%");
+  // The week's budget is spent, and Opus ran out.
+  run({ week: 0.3, five: 0.7 }, { week: 3 });
   pi.session("worker").end(OPUS, OPUS_OUT);
-  pi.session("worker").end(DEEPSEEK, undefined, 1.25);
-  pi.session("subagent").end(DEEPSEEK, undefined, 0.5);
-  const text = lines(await pi.tiers());
-  assert.match(text, /^Workers are off this week's Gemini quota, to save it for main\.\n25% is left until .+, and main is on track to use all of it\.\n\n/);
-  assert.match(text, /\nmain +Neon +Opus 5\.5 ~\w{3}\n/); // Main runs out before the reset.
-  assert.match(text, /\nworker +DeepSeek +Opus 5\.5 ~\d+.[AP]M\n/);
-  assert.match(text, /\nsubagent +DeepSeek +Helium by \w{3}\n/);
-  assert.match(text, /\nDeepSeek cost \$1\.75 this month on this machine \(worker \$1\.25, subagent \$0\.50\)$/);
+  text = await pi.tiers();
+  assert.match(rowOf(text, "subagent"), /^subagent \| DeepSeek \| no \| Helium back by \w{3},? \d+.[AP]M$/);
+  assert.match(rowOf(text, "worker"), /^worker \| DeepSeek \| no \| Opus 5\.5 back \d+:\d\d.[AP]M$/);
+  assert.match(rowOf(text, "main"), /^main \| Neon \| in 3 days \| Opus 5\.5$/);
+  const [used, stop] = rowOf(text, "Gemini week").match(/\d+/g)!.map(Number);
+  assert.ok(used === 70 && stop < used);
+  pi.session("main").end(NEON, GEMINI_OUT);
+  assert.match(rowOf(await pi.tiers(), "main"), /^main \| none \| Opus 5\.5 back \d+:\d\d.[AP]M$/);
 });
 
-test("/tiers says when it's guessing, failing, or missing something", async () => {
-  setQuota({});
-  assert.match(await load().tiers(), /^The quota hasn't been read yet\./);
-  setReading({ week: 0.9 }, { since: Date.now() - 1.5 * DAY, hours: [] });
-  assert.match(await load().tiers(), /\nMain's share is partly a guess until Pi has watched it for 3 days \(1 so far\)\.\n/);
-  assert.match(lines(await load(["google-ai-ultra", "openrouter"]).tiers()), /\nsubagent +Helium +DeepSeek \(not logged in\)\n?/);
-  setQuota({ ...readJson(quotaFile), readAt: Date.now() - 45 * 60_000, error: "no answer in 30 seconds" });
-  assert.match(await load().tiers(), /^The quota check is failing: no answer in 30 seconds\.\nWorkers are off the Gemini quota until it works\. The last reading is 45m old:\n/);
-});
-
-test("/tiers during a 5-hour hold: a worker on Opus has Helium next, since the hold ends first", async () => {
-  setReading({ week: 0.62, weekReset: 3 * DAY, five: 0.12, claude: 0.4 }, history(9, 8, 20));
+test("/tiers with nothing running keeps the last run's pace", async () => {
+  run({ week: 0.62, five: 0.46, fiveReset: HOUR, claude: 0.4 }, { week: 3, five: 20, claude: 4 }, undefined, 3 * HOUR);
   const text = lines(await load().tiers());
-  assert.match(text, /^Workers are off the Gemini quota until the 5-hour limit resets at /);
-  assert.match(text, /\nworker +Opus 5\.5 +Helium ~\w{3}\n/);
-  assert.match(text, /\nsubagent +DeepSeek +Helium ~\d+.[AP]M/);
+  assert.match(text, /^Nothing is running\. Times are at the pace of your last run, 3h ago\.\n\n/);
+  assert.equal(rowOf(text, "subagent"), "subagent | Helium | in 4h | DeepSeek"); // The 5-hour limit has reset since.
+  assert.match(text, /\nGoogle plan, 3h ago +used/);
+  assert.equal(rowOf(text, "Gemini 5-hour"), "Gemini 5-hour | 0% | 80%");
+});
+
+test("/tiers reads the limits again when they're old, and keeps the last ones when that fails", async () => {
+  setAgy(`cat <<'E'\n${usage({ week: 0.5 })}\nE`);
+  const pi = load();
+  assert.equal(rowOf(await pi.tiers(), "Gemini week").split(" | ")[1], "50%");
+  await pi.tiers();
+  assert.equal(calls(), 1);
+  setAgy("echo 'unexpected argument: usage' >&2; exit 2");
+  setQuota({ ...readJson(quotaFile), readAt: Date.now() - 45 * 60_000, triedAt: 0 });
+  const text = lines(await pi.tiers());
+  assert.match(text, /\nGoogle plan, 45m ago +used/);
+  assert.match(text, /\n  Can't be read now: unexpected argument: usage\n/);
+  assert.equal(rowOf(text, "subagent"), "subagent | DeepSeek | no | Helium back once Google's limits can be read");
+});
+
+test("/tiers says what it can't know yet", async () => {
+  setQuota({ error: "agy not found" });
+  const text = lines(await load([]).tiers());
+  assert.match(text, /^No agents have run here yet, so there's no pace to go by\.\n/);
+  assert.equal(rowOf(text, "main"), "main | Neon | unknown | Opus 5.5");
+  assert.equal(rowOf(text, "Pi sign-in"), "Pi sign-in, month | used first, can't be read");
+  assert.match(text, /\nClaude plan +used\n  not read yet, it comes with the advisor's next answer\n/);
+  assert.match(text, /OpenRouter didn't answer\. OpenRouter and Gemini count only Pi on this machine\.$/);
+  run({ week: 0.9 }, { week: 1 }, undefined, 0, { since: Date.now() - 1.5 * DAY, hours: [] });
+  const noKey = await load(["google-ai-ultra", "openrouter"]).tiers();
+  assert.match(rowOf(noKey, "Gemini week"), /%, partly a guess for 2 more days$/);
+  assert.equal(rowOf(noKey, "subagent"), "subagent | Helium | no | DeepSeek (not logged in)");
+});
+
+test("every charge on an API key is logged, background workers' too", async () => {
+  const pi = load();
+  await pi.background(DEEPSEEK, 1.25);
+  await pi.background(DEEPSEEK, 0.5);
+  await pi.background("google/gemini-3.5-flash-lite", 0.1);
+  pi.session("subagent").end(DEEPSEEK, undefined, 9); // Already counted by the request itself.
+  const text = await pi.tiers();
+  assert.equal(rowOf(text, "OpenRouter"), "OpenRouter | $1.75 | $1.75");
+  assert.match(lines(text), /\n  Gemini +\$0\.10 +\$0\.10\n/);
+});
+
+test("warnings give the change, the reason and the return in plain words", () => {
+  const warned = (change: (pi: ReturnType<typeof load>) => void, absent?: string[]) => {
+    setQuota(nextQuota(undefined, history(1), parseUsage(usage({ week: 0.9 })), NONE).quota);
+    writeFileSync(join(DIR, "model-tiers-cooldown.json"), "{}");
+    const pi = load(absent);
+    pi.open();
+    change(pi);
+    pi.session("notary").end("anthropic/claude-haiku-5-5", "529 overloaded"); // Any failure has the session look again.
+    pi.close();
+    return pi.notices;
+  };
+  assert.match(warned(() => setReading({ week: 0.9, five: 0.1 }, history(1)))[0],
+    /^warning: subagent: Helium -> DeepSeek\nGemini 5-hour budget used up\. Helium back \d+:\d\d.[AP]M \(in 2h\)\.$/);
+  assert.match(warned(() => setReading({ week: 0.4, weekReset: 5 * DAY }))[0],
+    /^warning: subagent: Helium -> DeepSeek\nGemini weekly budget used up; the rest is kept for main\. Helium back by \w{3},? \d+.[AP]M, sooner if main is quiet\.$/);
+  assert.equal(warned(() => setQuota({ ...readJson(quotaFile), readAt: 0, error: "agy not found" }))[0],
+    "warning: subagent: Helium -> DeepSeek\nGoogle's limits can't be read: agy not found. Helium back once they can.");
+  assert.match(warned((pi) => pi.session("advisor").end("anthropic/claude-opus-5-6", "401 authentication_error"))[0],
+    /^warning: advisor: Opus 5\.6 -> Neon\nThe anthropic sign-in expired or is missing\. Opus 5\.6 back after a new sign-in\.$/);
 });
