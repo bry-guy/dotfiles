@@ -258,7 +258,7 @@ if [ -n "$(command -v op)" ]; then
 				fi
 
 				local gemini_api_key_value
-				gemini_api_key_value="$(op read --no-newline 'op://bry-guy/GEMINI_API_KEY/credential' 2>/dev/null || true)"
+				gemini_api_key_value="$(op read --no-newline 'op://bry-guy/GOOGLE_AI_API_KEY_AGENT_3/password' 2>/dev/null || true)"
 				if [ -n "$gemini_api_key_value" ]; then
 						export GEMINI_API_KEY="$gemini_api_key_value"
 						return 0
