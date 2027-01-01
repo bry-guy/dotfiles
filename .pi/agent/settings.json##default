@@ -24,7 +24,7 @@
     "git:github.com/bry-guy/pi-projects",
     "git:github.com/bry-guy/pi-redaction",
     "git:github.com/bry-guy/pi-antigravity-bridge",
-    "git:github.com/bry-guy/switchboard@db2ab8d39691b5b24e44a47109ee4d3a006be25a",
+    "git:github.com/bry-guy/switchboard@fd2726fa419bb29e696dfe792684ca94dd713256",
     "git:github.com/bry-guy/mem",
     "git:github.com/bry-guy/pi-reload-all",
     "npm:pi-verified-goal@0.2.1"
