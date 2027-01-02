@@ -68,10 +68,11 @@
       "thinking": "off"
     },
     "fallbackModel": {
-      "provider": "anthropic",
-      "id": "claude-haiku-5-5",
+      "provider": "openrouter",
+      "id": "deepseek/deepseek-v4.1-flash-1214",
       "thinking": "off"
     },
+    "observerChunkMaxTokens": 54400,
     "showWorkerNotifications": false,
     "observeThinking": true,
     "debugLog": true

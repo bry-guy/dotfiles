@@ -601,3 +601,37 @@ test("warnings give the change, the reason and the return in plain words", () =>
   assert.match(warned((pi) => pi.session("advisor").end("anthropic/claude-opus-5-6", "401 authentication_error"))[0],
     /^warning: advisor: Opus 5\.6 -> Neon\nThe anthropic sign-in expired or is missing\. Opus 5\.6 back after a new sign-in\.$/);
 });
+
+test("HTTP 402 / depleted credits cools down google/* immediately via reportFailure and message_end", () => {
+  const cooldownFile = join(DIR, "model-tiers-cooldown.json");
+  const pi = load();
+  const hook = Reflect.get(globalThis, Symbol.for("pi.model-cooldown")) as {
+    reportFailure: (provider: string, model: string, errorMessage?: string) => void;
+    reportSuccess: (provider: string, model: string) => void;
+    isCooling: (provider: string, model: string) => boolean;
+  };
+  assert.equal(typeof hook.isCooling, "function");
+  assert.equal(hook.isCooling("google", "gemini-3.5-flash-lite"), false);
+
+  // Background worker reports HTTP 402 via Symbol.for("pi.model-cooldown").reportFailure()
+  const before = Date.now();
+  hook.reportFailure("google", "gemini-3.5-flash-lite", '402 "Your prepayment credits are depleted"');
+  const afterReport = readJson(cooldownFile);
+  assert.ok(afterReport["google/*"], "expected provider-wide google/* allowance cooldown");
+  assert.ok(afterReport["google/*"].until >= before + 55 * 60_000, "expected allowance ladder cooldown (~1h), not 5m");
+  assert.equal(hook.isCooling("google", "gemini-3.5-flash-lite"), true);
+  assert.equal(hook.isCooling("google", "gemini-3.5-flash"), true);
+  assert.equal(hook.isCooling("openrouter", "deepseek/deepseek-v4.1-flash-1214"), false);
+  assert.equal(pi.session("notary").ask(), `${DEEPSEEK} off`);
+
+  hook.reportSuccess("google", "gemini-3.5-flash-lite");
+  assert.equal(hook.isCooling("google", "gemini-3.5-flash-lite"), false);
+
+  // Direct message_end with JSON code: 402 also cools down google/* and rewords for immediate retry
+  const reworded = pi.session("notary").end("google/gemini-3.5-flash-lite", '{"error":{"code":402,"message":"Your prepayment credits are depleted"}}');
+  assert.match(reworded ?? "", /quota used up\. Provider temporarily unavailable; trying openrouter\/deepseek\/deepseek-v4\.1-flash-1214/);
+  const afterEnd = readJson(cooldownFile);
+  assert.ok(afterEnd["google/*"], "expected google/* cooldown from message_end");
+  assert.equal(hook.isCooling("google", "gemini-3.5-flash-lite"), true);
+  assert.equal(pi.session("notary").ask(), `${DEEPSEEK} off`);
+});
