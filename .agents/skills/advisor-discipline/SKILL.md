@@ -7,7 +7,9 @@ description: When and how to call the advisor (a costly stronger-model review by
 
 Each advisor call starts a stronger model on a review. Treat it as expensive: a few calls per day, not per task.
 
-**Never call the advisor when it would run on your own model.** That adds cost and no review. In Claude Code it is Fable 5.2. In pi it is Gemini 4 Carbon on personal machines (Opus 5.6 while Carbon is unavailable) and Astra 6.2 at max on work machines. Lower models follow the rules below.
+**Never call the advisor when it would run on your own model.** That adds cost and no review. In Claude Code it is Fable 5.2. In pi it is Opus 5.6 on personal machines and Astra 6.2 at max on work machines. Lower models follow the rules below.
+
+One exception, on personal machines in pi: when Opus 5.6 is used up, Gemini 4 Neon stands in, also if you run on Neon yourself. It still sees only the brief, so it can catch what you have talked yourself into. The advice then ends with a line saying so; give it less weight than Opus.
 
 ## Call it
 
