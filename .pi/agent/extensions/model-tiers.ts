@@ -90,9 +90,9 @@ const USE_FILE = join(AGENT_DIR, "model-tiers-use.jsonl"); // Requests since the
 const CLAUDE_PLAN_FILE = join(AGENT_DIR, "model-tiers-claude-plan.json");
 type Cooldown = { until: number; strikes: number; reason?: string };
 
-const LIMITED = /429|rate.?limit|quota|usage limit|insufficient|billing|exhausted|overloaded|529|allowance/i;
+const LIMITED = /429|\b402\b|rate.?limit|quota|usage limit|insufficient|billing|depleted|exhausted|overloaded|529|allowance/i;
 // Plan allowances (monthly, weekly, 5-hour windows) run out for hours or days, and cover every model in the pool.
-const ALLOWANCE = /allowance|quota|usage limit|limit reached|insufficient|billing|credits|exhausted|out of (tokens|credits)|monthly|weekly|daily limit/i;
+const ALLOWANCE = /\b402\b|allowance|quota|usage limit|limit reached|insufficient|billing|credits|depleted|exhausted|out of (tokens|credits)|monthly|weekly|daily limit/i;
 // A login that expired or was revoked. It covers the whole provider. Google's errors arrive as JSON with a "code" field,
 // and it answers a bad key with a 400.
 const LOGGED_OUT = /^\s*40[13]\b|"code":\s*40[13]\b|api.?key.?(not valid|invalid|expired)|authentication|unauthori[sz]ed|oauth|invalid.?(api.?key|grant)|not configured|no api key/i;
