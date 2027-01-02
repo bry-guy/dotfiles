@@ -432,7 +432,7 @@ Secrets should live in 1Password, not in a sourced `~/.secrets` file.
 Current shell behavior already loads some secrets from 1Password when available. For example, `GEMINI_API_KEY` is now loaded from:
 
 ```text
-op://bry-guy/GEMINI_API_KEY/credential
+op://homelab/GEMINI_API_KEY/password
 ```
 
 The direction is:
